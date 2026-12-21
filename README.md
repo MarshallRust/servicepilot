@@ -70,7 +70,7 @@ Same as before. Jobs you're on get an amber edge.
 
 ### PDF upload
 
-Works for any company's PDF now, not just Catalyst's. `uploadPdf(file)` sends it to the server, fills in the form with what comes back (Company too), and shows the yellow "Double check" note. It says which reader did it: the Catalyst one, the keyword one, or the AI model. Nothing gets saved until you hit Save.
+Works for any company's PDF now, not just Catalyst's. `uploadPdf(file)` sends it to the server, which reads it in the background and answers right away with a job id. `pollJob` checks on it every 1.5 seconds and the upload box says what's happening ("Reading...", "Waiting behind 1 other PDF for the AI reader"). You can close the panel and keep working. When it's done you get a "Finished reading X.pdf" pop-up with an Open it button. Then it fills in the form (Company too) and shows the yellow "Double check" note, which says which reader did it: the Catalyst one, the keyword one, or the AI model. Nothing gets saved until you hit Save.
 
 ### Team page (service desk only)
 
@@ -88,8 +88,12 @@ They're still in the browser's localStorage, which is separate for every address
 
 ## Back end (`backend/`)
 
-- `server.py` - puts it all together (FastAPI). The API, the PDF upload endpoint, error handling, and it serves `frontend/`
-- `db.py` - the database tables. SQLite in `backend/data/servicepilot.db` by default, Postgres if `SP_DATABASE_URL` is set. Every query goes through SQLAlchemy, which is what keeps out SQL injection
+- `server.py` - puts it all together (FastAPI). The API, the PDF upload endpoints, error handling, and it serves `frontend/`
+- `jobs.py` - reads uploaded PDFs in the background, two at a time. Each person can have 5 waiting, 20 total. The AI model only takes one PDF at a time (it's the slow part and the box's CPU can only really run it once), so the others wait their turn and the browser says so
+- `db.py` - the database tables. Postgres when `SP_DATABASE_URL` is set, which is how it runs for real. Without it, a SQLite file in `backend/data/` for tests and quick tries. Every query goes through SQLAlchemy, which is what keeps out SQL injection
+- `migrations/` - Alembic. The server brings the database up to date on its own when it starts
+- `envfile.py` - reads `backend/.env` on the Mac so the database URL doesn't need typing every time
+- `tools/sqlite_to_postgres.py` - copies an old SQLite database into Postgres, once
 - `security.py` - passwords, sessions, the CSRF check, rate limits, and the security headers
 - `api/auth.py` - sign up (makes an organization), sign in and out, invites, change password
 - `api/members.py` - the Team page
@@ -109,7 +113,7 @@ Scans get straightened and OCR'd first (`parsers/ocr.py`), with table lines eras
 
 Model settings (environment variables, all optional):
 
-- `SP_MODEL` - default `qwen3.5:4b`. Use `qwen3.5:2b` if the server is short on RAM
+- `SP_MODEL` - default `qwen3.5:0.8b`, which fits on the 8 GB box and takes about 3.5 seconds a PDF there. `servicepilot-reader` is our own trained version of it, see `backend/training/README.md`
 - `SP_OLLAMA_URL` - default `http://127.0.0.1:11434`
 - `SP_MODEL_TIMEOUT` - seconds, default 240
 
@@ -130,7 +134,16 @@ Going down the OWASP Top 10 (2025):
 
 ### Running it
 
-You need poppler and tesseract (`brew install poppler tesseract`, or `sudo apt install poppler-utils tesseract-ocr` on Linux) and `pip install -r backend/requirements.txt`. For the AI reader, install Ollama (https://ollama.com) and run `ollama pull qwen3.5:4b`. Without it, everything else still works and PDFs that need it say so.
+You need poppler and tesseract (`brew install poppler tesseract`, or `sudo apt install poppler-utils tesseract-ocr` on Linux) and `pip install -r backend/requirements.txt`. For the AI reader, install Ollama (https://ollama.com) and run `ollama pull qwen3.5:0.8b`. Without it, everything else still works and PDFs that need it say so.
+
+Postgres runs in Docker, the same way on the Mac and the box (`deploy/compose.yaml`, Postgres 18, only reachable from the machine itself on port 5433). On the Mac, once:
+
+```
+cd deploy && (umask 077; openssl rand -hex 24 > db_password.txt) && docker compose up -d
+echo "SP_DATABASE_URL=postgresql+psycopg://servicepilot:$(cat db_password.txt)@127.0.0.1:5433/servicepilot" > ../backend/.env
+```
+
+Both `db_password.txt` and `backend/.env` are gitignored.
 
 From `backend/`:
 
@@ -138,15 +151,32 @@ From `backend/`:
 - `python Main.py` - parse everything in `pdfs/`. `python Main.py tests/fixtures/*.pdf` does the fake ones
 - `python -m pytest tests` - all the tests
 - `python -m tests.try_model` - runs the fake work orders through the real model and shows how it did and how long it took
+- `python -m training.score` - the bigger scorecard for the model, see `backend/training/README.md`
 
 The tests:
 
-- `tests/test_api.py` - sign in, permissions, and the security stuff. Two organizations that can't see each other, contractors that can't do service desk things, CSRF, lockouts, XSS and SQL injection staying plain text
+- `tests/test_api.py` - sign in, permissions, and the security stuff. Two organizations that can't see each other, contractors that can't do service desk things, CSRF, lockouts, XSS and SQL injection staying plain text. Also the background PDF reading. Runs on SQLite, or on Postgres with `SP_TEST_DATABASE_URL` (the top of the file says how)
+- `tests/test_migrations.py` - a fresh database and an old pre-Alembic one both end up the same
+- `tests/test_training.py` - the model training tools: the weight merge math, the made-up data, the scorecard
 - `tests/test_general.py` - the keyword reader on every fake work order, and the model fallback against a fake Ollama
 - `tests/test_catalyst.py` - checks the OCR against the text version of the same Catalyst work order. Real work orders have tenant info so `backend/pdfs/` is gitignored, which means this one only runs on my machine
 - `tests/make_fixtures.py` - makes the fake work orders in `tests/fixtures/`. Everything in them is made up, so they're committed
 
-The database (`backend/data/`) is gitignored. On the Linux box, back up `~/servicepilot/backend/data/servicepilot.db` with the other external backups.
+### The Linux box
+
+`deploy/setup-box.sh` does the one-time setup: starts Postgres, writes the settings to `/etc/servicepilot.env` (only root can read it), installs the `servicepilot` service and a nightly backup, and runs one backup to prove it works.
+
+```
+cd ~/servicepilot && bash deploy/setup-box.sh /path/on/the/backup/drive/servicepilot qwen3.5:0.8b
+```
+
+Backups: `deploy/backup.sh` runs every night at 3:17 (`servicepilot-backup.timer`) and writes a `pg_dump` to the backup folder. It keeps 30 days, refuses to run if the backup drive isn't mounted, and complains if a dump comes out suspiciously small. To restore one:
+
+```
+docker exec -i servicepilot-db pg_restore -U servicepilot -d servicepilot --clean --if-exists < /path/to/servicepilot-2026-12-21-0317.dump
+```
+
+Updating the box: `cd ~/servicepilot && git pull && backend/.venv/bin/pip install -r backend/requirements.txt && sudo systemctl restart servicepilot`. The database updates itself on start.
 
 ### Still to do
 

@@ -9,7 +9,8 @@ back has to actually be in the PDF's text. Anything that isn't gets thrown out w
 warning. Better a blank field than a phone number that's off by two digits.
 
 Settings, all optional, read from environment variables:
-    SP_MODEL           which model to use, default qwen3.5:4b (qwen3.5:2b if RAM is tight)
+    SP_MODEL           which model to use, default qwen3.5:0.8b (it fits on the 8 GB box).
+                       servicepilot-reader once that's trained and scored (see training/)
     SP_OLLAMA_URL      where Ollama is, default http://127.0.0.1:11434
     SP_MODEL_TIMEOUT   seconds to wait before giving up, default 240
 """
@@ -23,7 +24,7 @@ import urllib.request
 from .. import progress
 from .keywords import PHONE, address
 
-MODEL = os.environ.get("SP_MODEL", "qwen3.5:4b")
+MODEL = os.environ.get("SP_MODEL", "qwen3.5:0.8b")
 OLLAMA_URL = os.environ.get("SP_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 TIMEOUT = int(os.environ.get("SP_MODEL_TIMEOUT", "240"))
 MAX_CHARS = 8000      # about two pages of text. A work order is way under this
@@ -70,13 +71,18 @@ def _norm(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+def prompt_for(text, source):
+    """The exact message the model gets. training/make_data.py builds its examples with this
+    too, so the trained model sees the same wording it was trained on."""
+    return PROMPT.format(text=text[:MAX_CHARS],
+                         scan_note=" (it was a scan, so the OCR may have small mistakes)" if source == "ocr" else "")
+
+
 def ask(text, source):
     """Sends the text to the model and gives back its raw answer as a dict."""
-    prompt = PROMPT.format(text=text[:MAX_CHARS],
-                           scan_note=" (it was a scan, so the OCR may have small mistakes)" if source == "ocr" else "")
     body = json.dumps({
         "model": MODEL,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [{"role": "user", "content": prompt_for(text, source)}],
         "format": SCHEMA,
         "stream": False,
         "think": False,                       # qwen3.5 "thinks" out loud by default, which is slow and not needed here

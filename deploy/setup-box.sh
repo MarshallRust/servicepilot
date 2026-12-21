@@ -3,7 +3,7 @@
 # Run it from the repo, with the backup folder and the model you picked:
 #
 #     cd ~/servicepilot
-#     bash deploy/setup-box.sh /path/on/backup/drive/servicepilot qwen3.5:2b
+#     bash deploy/setup-box.sh /path/on/backup/drive/servicepilot qwen3.5:0.8b
 #
 # It's safe to run again. It keeps the same database password, and the database itself
 # lives in a Docker volume this never touches.
@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 BACKUP_DIR="${1:?Give the backup folder on the external drive, like /media/backup/servicepilot}"
-MODEL="${2:-qwen3.5:4b}"
+MODEL="${2:-qwen3.5:0.8b}"
 [ -d "$BACKUP_DIR" ] || { echo "$BACKUP_DIR isn't there. Make the folder on the backup drive first"; exit 1; }
 
 # docker might need sudo depending on whether you're in the docker group

@@ -23,3 +23,19 @@ backend/images/
 backend/data/
 # The Postgres password (deploy/compose.yaml makes the database with it)
 deploy/db_password.txt
+
+# Model training (backend/training). The made-up data can be made again, except the test
+# set, which is kept so the box can score models on the same examples. real.jsonl has
+# tenants' details from real PDFs in it, so it never goes in
+backend/training/data/*
+!backend/training/data/meta/
+backend/training/data/meta/*
+!backend/training/data/meta/test.jsonl
+backend/training/samples/
+backend/training/results/
+backend/training/adapters/
+backend/training/export_adapter/
+backend/training/merged/
+backend/training/llama.cpp/
+backend/training/.venv*/
+backend/training/*.gguf

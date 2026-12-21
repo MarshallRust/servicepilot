@@ -1,0 +1,45 @@
+# Settings for mlx_lm.lora (mlx-lm 0.32.2). train.sh runs it with this file.
+
+# The same model Ollama calls qwen3.5:0.8b, in the original Hugging Face form. MLX downloads
+# it the first time (about 1.6 GB) and keeps it in ~/.cache/huggingface
+model: Qwen/Qwen3.5-0.8B
+train: true
+data: data
+adapter_path: adapters
+seed: 0
+
+# LoRA: the model's own weights stay frozen and it learns a small add-on for every layer.
+# Plain LoRA on the full-precision model (no 4-bit quantizing) so merge_lora.py can fold it
+# into the original weights exactly
+fine_tune_type: lora
+num_layers: -1
+lora_parameters:
+  rank: 16
+  scale: 20.0
+  dropout: 0.05
+
+# Only the JSON answer counts toward the loss, not the long prompt in front of it
+mask_prompt: true
+
+# About 2,700 examples, 4 at a time, so 1,200 steps is a bit under two passes through them.
+# The learning rate warms up for 50 steps and then tapers off
+batch_size: 4
+iters: 1200
+learning_rate: 5.0e-5
+lr_schedule:
+  name: cosine_decay
+  warmup: 50
+  warmup_init: 1.0e-7
+  arguments: [5.0e-5, 1200, 5.0e-6]
+
+# The longest example is under 1,000 tokens
+max_seq_length: 2048
+# Uses less memory for a little more time. Fine on any Apple Silicon Mac with 16 GB
+grad_checkpoint: true
+
+# Checks itself against valid.jsonl every 100 steps and saves a copy of the adapter each time,
+# so if it starts getting worse late you can use an earlier one
+steps_per_report: 10
+steps_per_eval: 100
+val_batches: 25
+save_every: 100
