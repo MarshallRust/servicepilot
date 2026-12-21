@@ -87,8 +87,11 @@
   }
 
   function nextTicketNum() {
+    // Only count my own WO- numbers. Catalyst work orders keep their own number
+    // (like 20053) and shouldn't make mine jump to WO-20054
     const max = workOrders.reduce((m, w) => {
-      const n = parseInt((w.num || '').replace('WO-', ''), 10);
+      if (!(w.num || '').startsWith('WO-')) return m;
+      const n = parseInt(w.num.replace('WO-', ''), 10);
       return isNaN(n) ? m : Math.max(m, n);
     }, 0);
     return 'WO-' + String(max + 1).padStart(4, '0');
@@ -185,7 +188,7 @@
         <div class="swipe-bg swipe-bg-right"><span>Unseen</span>${ICON_FLAG}</div>
         <div class="ticket ${isSelected ? 'row-selected' : ''}" data-id="${w.id}">
           ${selectMode ? `<div class="select-box ${isSelected ? 'checked' : ''}">${isSelected ? ICON_CHECK : ''}</div>` : ''}
-          <div class="ticket-num">${w.num}</div>
+          <div class="ticket-num">${escapeHtml(w.num)}</div>
           <div class="priority-flag ${w.priority}" title="${w.priority} priority"></div>
           <div class="ticket-main">
             <div class="ticket-customer">${w.seen === false ? '<span class="unseen-dot"></span>' : ''}${escapeHtml(w.customer || 'Unnamed customer')}</div>
@@ -334,7 +337,7 @@
       <div class="cal-agenda-list">
         ${list.map(w => `
           <div class="ticket" data-id="${w.id}">
-            <div class="ticket-num">${w.num}</div>
+            <div class="ticket-num">${escapeHtml(w.num)}</div>
             <div class="priority-flag ${w.priority}"></div>
             <div class="ticket-main">
               <div class="ticket-customer">${w.seen === false ? '<span class="unseen-dot"></span>' : ''}${escapeHtml(w.customer || 'Unnamed customer')}</div>
@@ -534,6 +537,7 @@
       document.getElementById('deleteBtn').style.display = 'block';
       document.getElementById('pdfUploadSection').style.display = 'none';
       document.getElementById('formDivider').style.display = 'none';
+      document.getElementById('uploadNote').hidden = true;
       document.getElementById('billJobBtn').style.display = 'flex';
 
       if (w.seen === false) {
@@ -555,6 +559,7 @@
       document.getElementById('deleteBtn').style.display = 'none';
       document.getElementById('pdfUploadSection').style.display = 'flex';
       document.getElementById('formDivider').style.display = 'flex';
+      resetUpload();
       document.getElementById('billJobBtn').style.display = 'none';
     }
 
@@ -596,7 +601,9 @@
       const w = workOrders.find(x => x.id === editingId);
       Object.assign(w, data);
     } else {
-      workOrders.push({ id: cryptoId(), num: nextTicketNum(), created: Date.now(), ...data });
+      const num = uploaded ? uploaded.num || nextTicketNum() : nextTicketNum();
+      const extra = uploaded ? { source: uploaded.source } : {};
+      workOrders.push({ id: cryptoId(), num, created: Date.now(), ...extra, ...data });
     }
 
     save();
@@ -612,6 +619,98 @@
     closePanel();
     render();
   }
+
+  // ---------- PDF upload ----------
+  // Sends the PDF to the local server (backend/server.py), which reads it and sends back
+  // a work order to fill the form with. Nothing gets saved until you hit Save.
+
+  let uploaded = null;   // { num, source } from the last PDF, so Save knows to use Catalyst's number
+
+  function resetUpload() {
+    uploaded = null;
+    const box = document.getElementById('pdfUploadSection');
+    box.classList.remove('loading', 'error', 'done');
+    document.getElementById('pdfUploadTitle').textContent = 'Upload a work order PDF';
+    document.getElementById('pdfUploadSubtitle').textContent = 'Auto-fill this form from a scanned or emailed PDF';
+    document.getElementById('pdfInput').value = '';
+    document.getElementById('uploadNote').hidden = true;
+  }
+
+  function pickPdf() {
+    document.getElementById('pdfInput').click();
+  }
+
+  function setUploadBox(state, title, subtitle) {
+    const box = document.getElementById('pdfUploadSection');
+    box.classList.remove('loading', 'error', 'done');
+    if (state) box.classList.add(state);
+    document.getElementById('pdfUploadTitle').textContent = title;
+    document.getElementById('pdfUploadSubtitle').textContent = subtitle;
+  }
+
+  async function uploadPdf(file) {
+    if (!file) return;
+    resetUpload();
+    setUploadBox('loading', 'Reading ' + file.name + '...', 'Scans take a couple seconds');
+
+    const form = new FormData();
+    form.append('file', file);
+    let res, body;
+    try {
+      res = await fetch('/api/parse-work-order', { method: 'POST', body: form });
+      body = await res.json();
+    } catch (e) {
+      // Usually means the page was opened as a file instead of through the server
+      setUploadBox('error', "Couldn't reach the server",
+        'Start it with: python3.14 -m uvicorn server:app --reload, then open http://localhost:8000');
+      return;
+    }
+    if (!res.ok) {
+      setUploadBox('error', "Couldn't read that PDF", body.detail || 'Something went wrong');
+      return;
+    }
+
+    const w = body.workOrder;
+    uploaded = { num: w.num, source: w.source };
+    document.getElementById('panelLabel').textContent = w.num || nextTicketNum();
+    document.getElementById('f-customer').value = w.customer || '';
+    document.getElementById('f-phone').value = w.phone || '';
+    document.getElementById('f-address').value = w.address || '';
+    document.getElementById('f-description').value = w.description || '';
+    document.getElementById('f-priority').value = w.priority || 'normal';
+    document.getElementById('f-customer').style.borderColor = '';
+
+    const how = body.source === 'ocr' ? 'scan, read with OCR' : 'read from the PDF';
+    setUploadBox('done', 'Filled in from ' + file.name, how + '. Check it over, then hit Save');
+
+    // Everything worth double checking goes in the yellow note. body.ambiguous gets left
+    // out on purpose, it's always Scheduled End Date / Key Code and neither one ends up on the work order
+    const notes = [...body.warnings];
+    if (w.num && workOrders.some(x => x.num === w.num)) {
+      notes.unshift('Work order ' + w.num + ' is already in the app. Saving this makes a second copy');
+    }
+    if (body.source === 'ocr') notes.push('This was a scan, so look over the spelling and numbers');
+    showUploadNote(notes);
+  }
+
+  function showUploadNote(notes) {
+    const el = document.getElementById('uploadNote');
+    if (!notes.length) { el.hidden = true; return; }
+    el.innerHTML = '<strong>Double check</strong><ul>' + notes.map(n => '<li>' + escapeHtml(n) + '</li>').join('') + '</ul>';
+    el.hidden = false;
+  }
+
+  // Dragging a PDF onto the box works too
+  (function () {
+    const box = document.getElementById('pdfUploadSection');
+    box.addEventListener('dragover', e => { e.preventDefault(); box.classList.add('dragover'); });
+    box.addEventListener('dragleave', () => box.classList.remove('dragover'));
+    box.addEventListener('drop', e => {
+      e.preventDefault();
+      box.classList.remove('dragover');
+      uploadPdf(e.dataTransfer.files[0]);
+    });
+  })();
 
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {

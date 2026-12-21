@@ -2,11 +2,11 @@
 
 A work order app for my handyman business. We get work orders from property management companies, and this puts everything in one place: the work orders, a calendar of what's scheduled, and invoices for when the job's done.
 
-Right now the front end is a working prototype that saves to the browser's localStorage. The back end is the start of reading work order PDFs automatically with OCR.
+Right now the front end saves to the browser's localStorage. The back end is a small local server that runs the front end and reads work order PDFs, so you can upload a Catalyst PDF and it fills in the new work order for you.
 
 ## Front end (`frontend/`)
 
-Plain HTML/CSS/JS with no framework or build step. Open `frontend/index.html` and it runs. There are three pages you switch between in the nav: Work Orders, Calendar, and Invoices.
+Plain HTML/CSS/JS with no framework or build step. Start the server (see Running it below) and open http://localhost:8000. Opening `index.html` straight from the folder still works for everything except PDF upload. There are three pages you switch between in the nav: Work Orders, Calendar, and Invoices.
 
 Everything is in `app.js`, grouped below by what it's for.
 
@@ -100,23 +100,57 @@ An invoice has one labor line (description, hours, rate) and any number of item 
 - Print / Save PDF button - just `window.print()`, and the print CSS takes care of the layout
 - `flashInvCopy()` - the "Copied" message
 
+### PDF upload
+
+The box at the top of a new work order. Click it or drag a PDF onto it.
+
+- `pickPdf()` - opens the file picker
+- `uploadPdf(file)` - sends the PDF to the server, fills in the form with what comes back, and shows the yellow "Double check" note with any warnings. Nothing gets saved until you hit Save.
+- `resetUpload()` / `setUploadBox(state, title, subtitle)` - the box's normal, loading, done, and error looks
+- `showUploadNote(notes)` - the "Double check" list. It also says if that work order number is already in the app, and reminds you to check spelling when it was a scan.
+- `uploaded` - remembers the Catalyst number from the last PDF, so Save uses 20053 instead of the next WO-####
+
+Catalyst work orders keep Catalyst's number. `nextTicketNum()` only counts my own `WO-` numbers, so uploading 20053 doesn't make the next hand-typed one WO-20054.
+
 ## Back end (`backend/`)
 
-Early. This is supposed to take a work order PDF and turn it into a work order without me typing it in.
+This takes a work order PDF and pulls the fields out of it so I don't have to type them in. Right now it only knows Catalyst's work order format.
 
-- `Main.py` - loops through every PDF in `backend/pdfs/`, converts it to images, and runs OCR on it. The field extraction step is still commented out.
-- `pdf_to_image.py` - `pdf_to_image(filename, input_folder, output_folder)` converts each page to a JPG with pdf2image and saves it as `<name>_page<N>.jpg`
-- `run_pyesseract.py` - `run_pytesseract(image)` runs Tesseract with a character whitelist and the noise filtering turned down, and returns word-level data (text plus position) instead of one block of text, so I can find a label and then look for the value next to it
-- `extract_data_from_text.py` - empty for now. This is where pulling out the customer, address, and description will go.
+- `server.py` - the local server (FastAPI). `POST /api/parse-work-order` takes a PDF, reads it, and sends back a work order to fill in the form with. It also serves `frontend/`, so the page and the API are at the same address and the browser doesn't block the upload. The PDF gets saved to a temp file while it's being read and deleted right after.
+- `Main.py` - runs every PDF in `backend/pdfs/` through the parser and prints what came out
+- `parsers/__init__.py` - `parse_work_order(path)`. This is what everything else should call. It only hands off to Catalyst for now, but it's where picking between companies will go once there's more than one.
+- `parsers/catalyst/__init__.py` - checks whether the PDF has real text in it and sends it to the text path or the scan path
+- `parsers/catalyst/text.py` - for the normal emailed PDFs. Every cell in Catalyst's report is a colored rectangle (grey for labels, white for values), so it reads the text in the white cell next to each grey one. No OCR.
+- `parsers/catalyst/scan.py` - for scanned PDFs. Straightens the page, lines up a template of Catalyst's form against the black "Work Order Detail" bar, and OCRs each cell on its own. The row heights change depending on what's in them, so it finds the rows from where the labels and text are. The contacts table and Description box move around too, so it finds those on the page.
+- `parsers/catalyst/mapper.py` - `to_work_order(result)` turns what the parser read into a ServicePilot work order. The customer is the Primary contact (then the first contact, then Request By, then the owner from the Portfolio line). The phone is that person's mobile, then home, then work. The address drops Catalyst's Portfolio and Building lines. Priority goes Low -> low, Med -> normal, High -> high, Emergency/Urgent -> urgent, and anything else is normal with a warning.
+- `parsers/catalyst/common.py` - the stuff both paths need to agree on: the cell colors, the contacts column names, and how to split the one cell that holds both "Scheduled End Date" and "Key Code"
 
-To run it you need poppler and tesseract (`brew install poppler tesseract`) and `pip install pdf2image pytesseract`. Real work orders have tenant info in them so `backend/pdfs/` is gitignored.
+Both paths return the same thing:
 
-### Not working yet
+```
+{"source": "text" or "ocr", "fields": {label: value}, "contacts": [{column: value}],
+ "ambiguous": [[label, label]], "warnings": [...]}
+```
 
-- `Main.py` has the full paths to my machine hardcoded for the input and output folders
-- `pdf_to_image` saves the images but doesn't return anything, so `Main.py` passes `None` into the OCR
-- `run_pytesseract` calls `custom_config()`, but that's a string and not a function, so it throws. That line needs to go.
-- The whitelist line in `custom_config` is missing a space at the end, so it runs straight into the next `-c` option
+`ambiguous` lists labels that shared a cell, where the split was a guess. `warnings` is anything else worth checking, like a PDF with more than one page (only page 1 gets read) or a contacts table it couldn't make sense of.
+
+### Running it
+
+You need poppler and tesseract (`brew install poppler tesseract`) and `pip install -r backend/requirements.txt`. Then from `backend/`:
+
+- `python3.14 -m uvicorn server:app --reload` - starts the server. Open http://localhost:8000 for the app, or http://localhost:8000/docs to try the upload without the front end. `--reload` restarts it every time I save a file. Ctrl+C stops it.
+- `python Main.py` - parse everything in `pdfs/`. Each one prints the file name and which way it got read (straight from the text, or OCR)
+- `python Main.py --ocr` - same thing but makes every PDF go through the OCR, even ones with text. Good for checking how the scan reader is doing
+- `python -m pytest tests` - checks the OCR against the text version of the same work order. PDFs with text get run both ways and have to match. A real scan gets checked against the text PDF with the same W.O. #, so if I have both the email and a scan of a work order, putting both in `pdfs/` makes the scan part of the test. If Catalyst changes their form, this is what will catch it.
+
+Real work orders have tenant info in them so `backend/pdfs/` is gitignored, which means the test only runs on my machine.
+
+localStorage is tied to the address the page was opened from, so work orders saved while opening `index.html` as a file won't show up at http://localhost:8000 and the other way around.
+
+### Still to do
+
+- Move from localStorage to PostgreSQL, with the server saving work orders and invoices instead of the browser
+- If Catalyst changes the layout of their form, the numbers at the top of `scan.py` need re-measuring
 
 ## Where it's going
 

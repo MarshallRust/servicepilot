@@ -1,0 +1,17 @@
+# Text-layer PDFs (the normal emailed reports) only need this
+pdfplumber
+
+# Scanned PDFs also need these, plus poppler and tesseract:
+#   brew install poppler tesseract
+pdf2image
+pytesseract
+numpy
+pillow
+
+# The local server
+fastapi
+uvicorn
+python-multipart
+
+# Tests
+pytest

@@ -327,9 +327,23 @@
 
   .pdf-upload-box {
     display: flex; align-items: center; gap: 12px; border: 1.5px dashed var(--line-strong);
-    border-radius: 8px; padding: 14px 16px; background: var(--paper); opacity: 0.65;
-    cursor: not-allowed; pointer-events: none; margin-bottom: 16px;
+    border-radius: 8px; padding: 14px 16px; background: var(--paper);
+    cursor: pointer; margin-bottom: 16px; transition: border-color 0.12s ease, background 0.12s ease;
   }
+  .pdf-upload-box:hover, .pdf-upload-box.dragover { border-color: var(--slate); background: var(--slate-soft); }
+  .pdf-upload-box.loading { cursor: progress; opacity: 0.7; pointer-events: none; }
+  .pdf-upload-box.error { border-color: var(--red); background: var(--red-soft); }
+  .pdf-upload-box.error .subtitle { color: var(--red); }
+  .pdf-upload-box.done { border-style: solid; border-color: var(--green); background: var(--green-soft); }
+
+  /* Warnings from reading a PDF, so I know what to double check */
+  .upload-note {
+    background: var(--amber-soft); border-left: 3px solid var(--amber); border-radius: 4px;
+    padding: 10px 12px; margin: -6px 0 16px; font-size: 12px; color: var(--ink-soft);
+  }
+  .upload-note strong { display: block; color: var(--ink); font-size: 12px; margin-bottom: 4px; }
+  .upload-note ul { margin: 0; padding-left: 16px; }
+  .upload-note li + li { margin-top: 2px; }
   .pdf-upload-icon { width: 22px; height: 22px; color: var(--ink-faint); flex-shrink: 0; }
   .pdf-upload-text { flex: 1; min-width: 0; }
   .pdf-upload-text .title { font-size: 12.5px; font-weight: 600; color: var(--ink-soft); }

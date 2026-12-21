@@ -124,14 +124,16 @@
   </div>
 
   <div class="panel-body">
-    <div class="pdf-upload-box" id="pdfUploadSection">
+    <div class="pdf-upload-box" id="pdfUploadSection" onclick="pickPdf()">
       <svg class="pdf-upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="9" y1="11" x2="12" y2="11"/></svg>
       <div class="pdf-upload-text">
-        <div class="title">Upload a work order PDF</div>
-        <div class="subtitle">Auto-fill this form from a scanned or emailed PDF</div>
+        <div class="title" id="pdfUploadTitle">Upload a work order PDF</div>
+        <div class="subtitle" id="pdfUploadSubtitle">Auto-fill this form from a scanned or emailed PDF</div>
       </div>
-      <span class="pdf-upload-tag">Soon</span>
+      <span class="pdf-upload-tag">PDF</span>
+      <input type="file" id="pdfInput" accept="application/pdf,.pdf" hidden onchange="uploadPdf(this.files[0])">
     </div>
+    <div class="upload-note" id="uploadNote" hidden></div>
     <div class="form-divider" id="formDivider"><span>or enter manually</span></div>
 
     <div class="field">

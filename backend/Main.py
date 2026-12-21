@@ -1,24 +1,47 @@
-from pdf_to_image import pdf_to_image
-# from extract_data_from_text import data_to_text
-from run_pyesseract import run_pytesseract
-import os
+"""Runs every PDF in backend/pdfs/ through the parser and prints what it got.
 
-input_folder = "/Users/marshallrust/Project_Files/A folder of stuff I want to build for klint/Service Pilot v2/backend/pdfs"
-output_folder = "/Users/marshallrust/Project_Files/A folder of stuff I want to build for klint/Service Pilot v2/backend/images"
+    python3 backend/Main.py          reads each PDF the normal way
+    python3 backend/Main.py --ocr    makes every PDF go through the scan reader,
+                                     even if it has text, to see how the OCR does
+"""
+import json
+import sys
+from pathlib import Path
+
+from parsers import parse_work_order
+
+# Next to this file, so it works no matter whose computer it's on
+PDF_FOLDER = Path(__file__).parent / "pdfs"
+
+# What to print for each method so it's obvious which one ran
+METHODS = {
+    "text": "text",
+    "ocr": "OCR",
+}
+
 
 def main():
-    os.makedirs(output_folder, exist_ok=True)
+    force_ocr = "--ocr" in sys.argv
+    if force_ocr:
+        from parsers.catalyst.scan import parse_scan
 
-    for filename in os.listdir(input_folder):
-        if filename.lower().endswith('.pdf'):
-            pages = pdf_to_image(filename, input_folder, output_folder)
-            for page in pages:
-                text = run_pytesseract(page)
-            # data_to_text()
+    for pdf in sorted(PDF_FOLDER.glob("*.pdf")):
+        print("=" * 60)
+        print(f"File:   {pdf.name}")
+        try:
+            result = parse_scan(pdf) if force_ocr else parse_work_order(pdf)
+        except Exception as e:
+            # One bad PDF shouldn't stop the rest
+            print(f"Method: couldn't read it ({e})")
+            continue
+        method = METHODS.get(result["source"], result["source"])
+        if force_ocr:
+            method += ", forced with --ocr"
+        print(f"Method: {method}")
+        print("=" * 60)
+        print(json.dumps(result, indent=2))
+        print()
 
-    """
-    TODO: 
-    """
 
-if __name__ =="__main__":
-      main()
+if __name__ == "__main__":
+    main()
