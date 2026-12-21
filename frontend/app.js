@@ -1,16 +1,26 @@
-  const STORAGE_KEY = 'servicepilot_work_orders';
-  const INVOICE_STORAGE_KEY = 'servicepilot_invoices';
+  // Everything lives on the server now (backend/api/). The browser only keeps what's on screen.
+  // The old localStorage keys are only read to offer importing what was saved before accounts.
+  const OLD_WO_KEY = 'servicepilot_work_orders';
+  const OLD_INV_KEY = 'servicepilot_invoices';
   const STATUSES = [
     { id: 'new', label: 'New' },
     { id: 'scheduled', label: 'Scheduled' },
     { id: 'progress', label: 'In Progress' },
     { id: 'done', label: 'Done' },
   ];
+  const PRIORITY_IDS = ['low', 'normal', 'high', 'urgent'];
   const DRAG_MAX = 130;
   const ACTION_THRESHOLD = 84;
 
-  let workOrders = load();
+  let me = null;              // { id, name, email, role, isOwner }
+  let org = null;             // { id, name }
+  let csrfToken = '';         // sent with everything that changes data, see security.py
+  let members = [];
+  let workOrders = [];
+  let invoices = [];
   let editingId = null;
+  let panelAssignees = new Set();
+  let panelCanStatus = true;
   let activeFilter = 'active';
   let dragState = null;
   let selectMode = false;
@@ -18,77 +28,223 @@
   let currentPage = 'orders';
   let calendarMonth = startOfMonth(new Date());
   let selectedDay = dateKey(new Date());
-  let invoices = loadInvoices();
   let invoiceItemCounter = 0;
   let lastGeneratedInvoice = null;
   let linkedWorkOrder = null;
   let editingInvoiceId = null;
+  let inviteToken = null;
+  let importDismissed = false;
+
+  const isDesk = () => !!me && me.role === 'service_desk';
+  const memberById = id => members.find(m => m.id === id);
+  const woById = id => workOrders.find(w => w.id === Number(id));
+  const assignedToMe = w => !!w && !!me && w.assignees.includes(me.id);
 
   function pad2(n) { return String(n).padStart(2, '0'); }
   function dateKey(d) { return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
   function todayKey() { return dateKey(new Date()); }
   function startOfMonth(d) { return new Date(d.getFullYear(), d.getMonth(), 1); }
 
-  function load() {
-    let list;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      list = raw ? JSON.parse(raw) : seedData();
-    } catch (e) {
-      list = seedData();
+  // ---------- Talking to the server ----------
+
+  class ApiError extends Error {
+    constructor(status, message) { super(message); this.status = status; }
+  }
+
+  // Every request goes through here. It sends the CSRF token on anything that isn't a GET,
+  // and turns whatever comes back into either the data or an ApiError with a message
+  // that's safe to show. A 401 in the middle of using the app means the session ran out.
+  async function api(method, url, body) {
+    const opts = { method, headers: {}, credentials: 'same-origin', cache: 'no-store' };
+    if (method !== 'GET') opts.headers['X-CSRF-Token'] = csrfToken;
+    if (body instanceof FormData) {
+      opts.body = body;
+    } else if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
     }
-    // migrate legacy records (pre swipe/appointment-date schema)
-    list.forEach(w => {
-      if (w.seen === undefined) w.seen = true;
-      if (w.appointmentDate === undefined) w.appointmentDate = w.date || '';
-      if (w.created === undefined) w.created = Date.now();
+    let res;
+    try {
+      res = await fetch(url, opts);
+    } catch (e) {
+      throw new ApiError(0, "Couldn't reach the server. Check your connection and try again");
+    }
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+    if (res.status === 401 && me && !url.startsWith('/api/auth/')) {
+      sessionEnded();
+      throw new ApiError(401, 'Your session ended. Sign in again');
+    }
+    if (!res.ok) {
+      const detail = data && data.detail;
+      throw new ApiError(res.status, typeof detail === 'string' ? detail : `Something went wrong (${res.status})`);
+    }
+    return data;
+  }
+
+  let toastTimer = null;
+  function toast(msg, kind) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.className = 'toast' + (kind === 'error' ? ' error' : '');
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, kind === 'error' ? 6000 : 3000);
+  }
+
+  // Disables a button while something's saving so a double tap doesn't send it twice
+  async function withBusy(btn, fn) {
+    if (btn) btn.disabled = true;
+    try { await fn(); } finally { if (btn) btn.disabled = false; }
+  }
+
+  function val(id) { return document.getElementById(id).value.trim(); }
+
+  function showError(id, msg) {
+    const el = document.getElementById(id);
+    el.textContent = msg;
+    el.hidden = !msg;
+  }
+
+  // ---------- Signing in ----------
+
+  function showAuth(mode, notice) {
+    document.getElementById('app').hidden = true;
+    document.getElementById('panel').classList.remove('open');
+    document.getElementById('invoicePanel').classList.remove('open');
+    document.getElementById('authScreen').hidden = false;
+    ['signin', 'signup', 'invite'].forEach(m => { document.getElementById(m + 'Form').hidden = m !== mode; });
+    const n = document.getElementById('signinNotice');
+    n.textContent = notice || '';
+    n.hidden = !notice;
+    ['signinError', 'signupError', 'inviteError'].forEach(id => showError(id, ''));
+    updateLegacyNote();
+    focusIfIdle(document.getElementById({ signin: 'si-email', signup: 'su-org', invite: 'iv-password' }[mode]));
+  }
+
+  // Only moves the cursor if it isn't already in a box, so typing never ends up in the wrong field
+  function focusIfIdle(el) {
+    const a = document.activeElement;
+    if (!a || a === document.body || !a.matches('input, textarea, select')) el.focus();
+  }
+
+  async function signedIn(data) {
+    me = data.user;
+    org = data.org;
+    csrfToken = data.csrfToken;
+    await startApp();
+  }
+
+  async function startApp() {
+    document.getElementById('authScreen').hidden = true;
+    document.getElementById('app').hidden = false;
+    document.body.classList.toggle('is-contractor', !isDesk());
+    activeFilter = isDesk() ? 'active' : 'mine';
+    selectMode = false;
+    selectedIds.clear();
+    await refreshData();
+    switchPage('orders');
+    updateImportBanner();
+  }
+
+  async function refreshData() {
+    const [wos, people, invs] = await Promise.all([
+      api('GET', '/api/work-orders'), api('GET', '/api/members'), api('GET', '/api/invoices'),
+    ]);
+    workOrders = wos;
+    members = people;
+    invoices = invs;
+  }
+
+  function clearState() {
+    me = null; org = null; csrfToken = '';
+    workOrders = []; members = []; invoices = [];
+    editingId = null; editingInvoiceId = null;
+  }
+
+  function sessionEnded() {
+    clearState();
+    showAuth('signin', 'Your session ended. Sign in again.');
+  }
+
+  async function signOut() {
+    try { await api('POST', '/api/auth/logout'); } catch (e) { /* signing out locally either way */ }
+    clearState();
+    showAuth('signin', 'Signed out.');
+  }
+
+  document.getElementById('signinForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const pw = document.getElementById('si-password');
+    withBusy(e.target.querySelector('button[type=submit]'), async () => {
+      try {
+        const data = await api('POST', '/api/auth/login', { email: val('si-email'), password: pw.value });
+        pw.value = '';
+        await signedIn(data);
+      } catch (err) {
+        showError('signinError', err.message);
+      }
     });
-    return list;
+  });
+
+  document.getElementById('signupForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const pw = document.getElementById('su-password');
+    withBusy(e.target.querySelector('button[type=submit]'), async () => {
+      try {
+        const data = await api('POST', '/api/auth/signup', {
+          orgName: val('su-org'), name: val('su-name'), email: val('su-email'), password: pw.value,
+        });
+        pw.value = '';
+        await signedIn(data);
+      } catch (err) {
+        showError('signupError', err.message);
+      }
+    });
+  });
+
+  // Invite links look like https://server/#invite=TOKEN. It's after the # so it never gets
+  // sent to the server in the URL (or end up in a log), and it's wiped from the address bar right away
+  async function openInvite() {
+    showAuth('invite');
+    document.getElementById('inviteSubmit').disabled = true;
+    try {
+      const info = await api('POST', '/api/auth/invite/check', { token: inviteToken });
+      document.getElementById('inviteTitle').textContent = info.reset ? 'Reset your password' : `Join ${info.orgName}`;
+      document.getElementById('inviteWho').textContent = info.reset
+        ? `Pick a new password for ${info.email}.`
+        : `${info.name}, pick a password to finish setting up your account (${info.email}).`;
+      document.getElementById('iv-email').value = info.email;
+      document.getElementById('inviteSubmit').disabled = false;
+    } catch (err) {
+      inviteToken = null;
+      showAuth('signin', err.message);
+    }
   }
 
-  function seedData() {
-    return [
-      {
-        id: cryptoId(), num: 'WO-0001', customer: 'Maria Chen', phone: '(801) 555-0192',
-        address: '412 Willow St, Unit 4',
-        description: 'Kitchen faucet leaking at base, needs new cartridge or full replacement.',
-        priority: 'normal', status: 'new', appointmentDate: '', seen: true,
-        created: Date.now() - 4 * 86400000,
-      },
-      {
-        id: cryptoId(), num: 'WO-0002', customer: 'Riverbend Apartments — Bldg C', phone: '(801) 555-0410',
-        address: '88 Riverbend Ave, Unit 12',
-        description: 'Dead grass patch near sprinkler head, possible lateral line leak. Shutoff test needed.',
-        priority: 'high', status: 'scheduled', appointmentDate: nextDays(1), seen: true,
-        created: Date.now() - 2 * 86400000,
-      },
-      {
-        id: cryptoId(), num: 'WO-0003', customer: 'Tom Reyes', phone: '(801) 555-0777',
-        address: '9 Copperfield Ln',
-        description: 'Ceiling fan remote not pairing after replacement. Bring compatible remote.',
-        priority: 'low', status: 'progress', appointmentDate: nextDays(0), seen: true,
-        created: Date.now() - 86400000,
-      },
-    ];
-  }
+  document.getElementById('inviteForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const pw = document.getElementById('iv-password');
+    const pw2 = document.getElementById('iv-password2');
+    if (pw.value !== pw2.value) { showError('inviteError', "Those two passwords don't match"); return; }
+    withBusy(document.getElementById('inviteSubmit'), async () => {
+      try {
+        const data = await api('POST', '/api/auth/invite/accept', { token: inviteToken, password: pw.value });
+        pw.value = ''; pw2.value = '';
+        inviteToken = null;
+        await signedIn(data);
+      } catch (err) {
+        showError('inviteError', err.message);
+      }
+    });
+  });
 
-  function nextDays(days) {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    return dateKey(d);
-  }
-
-  function cryptoId() {
-    return 'id-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-  }
-
-  function save() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(workOrders));
-  }
+  // ---------- Work order list ----------
 
   function nextTicketNum() {
-    // Only count my own WO- numbers. Catalyst work orders keep their own number
-    // (like 20053) and shouldn't make mine jump to WO-20054
+    // Only count my own WO- numbers. Work orders from PDFs keep their company's number
+    // (like 20053) and shouldn't make mine jump to WO-20054. The server picks the real one
     const max = workOrders.reduce((m, w) => {
       if (!(w.num || '').startsWith('WO-')) return m;
       const n = parseInt(w.num.replace('WO-', ''), 10);
@@ -112,32 +268,64 @@
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   }
 
-  function renderFilters() {
-    const row = document.getElementById('filterRow');
-    const counts = {
-      active: workOrders.filter(w => w.status !== 'done').length,
-      all: workOrders.length,
-      new: workOrders.filter(w => w.status === 'new').length,
-      scheduled: workOrders.filter(w => w.status === 'scheduled').length,
-      progress: workOrders.filter(w => w.status === 'progress').length,
-      done: workOrders.filter(w => w.status === 'done').length,
-    };
-    const tabs = [
-      { id: 'active', label: 'Active' },
+  // Anything from the server that goes into innerHTML goes through here first, quotes
+  // included, so a customer name with a " in it can't break out of an HTML attribute
+  function escapeHtml(str) {
+    return String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // Status and priority end up in class names, so only ones I know about get through
+  function safeStatus(s) { return STATUSES.some(x => x.id === s) ? s : 'new'; }
+  function safePriority(p) { return PRIORITY_IDS.includes(p) ? p : 'normal'; }
+
+  function initials(name) {
+    const parts = String(name || '?').trim().split(/\s+/);
+    return ((parts[0] || '?')[0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+  }
+
+  function assigneeStack(w) {
+    const people = w.assignees.map(memberById).filter(Boolean);
+    if (!people.length) return '';
+    const shown = people.slice(0, 3).map(p =>
+      `<span class="avatar avatar-sm" title="${escapeHtml(p.name)}">${escapeHtml(initials(p.name))}</span>`).join('');
+    const more = people.length > 3 ? `<span class="avatar avatar-sm avatar-more">+${people.length - 3}</span>` : '';
+    return `<div class="assignee-stack">${shown}${more}</div>`;
+  }
+
+  function filterTabs() {
+    const tabs = [{ id: 'active', label: 'Active' }];
+    if (!isDesk()) tabs.unshift({ id: 'mine', label: 'My jobs' });
+    if (isDesk()) tabs.push({ id: 'unassigned', label: 'Unassigned' });
+    return tabs.concat([
       { id: 'new', label: 'New' },
       { id: 'scheduled', label: 'Scheduled' },
       { id: 'progress', label: 'In Progress' },
       { id: 'done', label: 'Done' },
       { id: 'all', label: 'All' },
-    ];
+    ]);
+  }
+
+  function matchesFilter(w, f) {
+    if (f === 'all') return true;
+    if (f === 'active') return w.status !== 'done';
+    if (f === 'mine') return assignedToMe(w) && w.status !== 'done';
+    if (f === 'unassigned') return w.assignees.length === 0 && w.status !== 'done';
+    return w.status === f;
+  }
+
+  function renderFilters() {
+    const row = document.getElementById('filterRow');
+    const tabs = filterTabs();
+    if (!tabs.some(t => t.id === activeFilter)) activeFilter = tabs[0].id;
     row.innerHTML = tabs.map(t => `
-      <button class="filter-tab ${activeFilter === t.id ? 'active' : ''}" onclick="setFilter('${t.id}')">
-        ${t.label}<span class="count">${counts[t.id]}</span>
+      <button class="filter-tab ${activeFilter === t.id ? 'active' : ''}" data-action="set-filter" data-filter="${t.id}">
+        ${t.label}<span class="count">${workOrders.filter(w => matchesFilter(w, t.id)).length}</span>
       </button>
     `).join('');
 
-    document.getElementById('navCount').textContent = counts.active;
-    document.getElementById('topCount').textContent = counts.active + ' active';
+    const active = workOrders.filter(w => w.status !== 'done').length;
+    document.getElementById('navCount').textContent = active;
+    document.getElementById('topCount').textContent = active + ' active';
   }
 
   function setFilter(id) {
@@ -146,10 +334,7 @@
   }
 
   function filteredOrders() {
-    let list = [...workOrders];
-    if (activeFilter === 'active') list = list.filter(w => w.status !== 'done');
-    else if (activeFilter !== 'all') list = list.filter(w => w.status === activeFilter);
-    return list.sort((a, b) => {
+    return workOrders.filter(w => matchesFilter(w, activeFilter)).sort((a, b) => {
       const order = { urgent: 0, high: 1, normal: 2, low: 3 };
       if (order[a.priority] !== order[b.priority]) return order[a.priority] - order[b.priority];
       const ad = a.appointmentDate || '9999', bd = b.appointmentDate || '9999';
@@ -161,17 +346,26 @@
   const ICON_FLAG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22V4"/><path d="M4 4h14l-3 5 3 5H4"/></svg>';
   const ICON_CAL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg>';
 
+  function ticketMain(w) {
+    return `
+      <div class="ticket-main">
+        <div class="ticket-customer">${w.seen === false ? '<span class="unseen-dot"></span>' : ''}${escapeHtml(w.customer || 'Unnamed customer')}</div>
+        <div class="ticket-desc">${escapeHtml(w.description || 'No description')}</div>
+        <div class="ticket-address">${escapeHtml(w.address || '')}${w.company ? `<span class="ticket-company">${escapeHtml(w.company)}</span>` : ''}</div>
+      </div>`;
+  }
+
   function renderList() {
     const list = document.getElementById('ticketList');
     const orders = filteredOrders();
 
     if (orders.length === 0) {
-      list.innerHTML = `
-        <div class="empty">
-          <div class="icon">🗂</div>
-          <h3>No work orders here</h3>
-          <p>Click "New Work Order" to create your first ticket.</p>
-        </div>`;
+      const msg = activeFilter === 'mine'
+        ? '<h3>Nothing assigned to you</h3><p>Jobs the service desk puts you on show up here. "All" has every job in the organization.</p>'
+        : isDesk()
+          ? '<h3>No work orders here</h3><p>Click "New Work Order" to create your first ticket.</p>'
+          : '<h3>No work orders here</h3><p>The service desk hasn\'t added any yet.</p>';
+      list.innerHTML = `<div class="empty"><div class="icon">🗂</div>${msg}</div>`;
       return;
     }
 
@@ -182,6 +376,7 @@
         : `<div class="ticket-date" title="Created ${formatCreated(w.created)}">${formatDate(w.created ? dateKey(new Date(w.created)) : '')}</div>`;
 
       const isSelected = selectedIds.has(w.id);
+      const status = safeStatus(w.status), priority = safePriority(w.priority);
       return `
       <div class="ticket-swipe" data-id="${w.id}">
         <div class="swipe-bg swipe-bg-left">${ICON_CHECK}<span>Done</span></div>
@@ -189,14 +384,11 @@
         <div class="ticket ${isSelected ? 'row-selected' : ''}" data-id="${w.id}">
           ${selectMode ? `<div class="select-box ${isSelected ? 'checked' : ''}">${isSelected ? ICON_CHECK : ''}</div>` : ''}
           <div class="ticket-num">${escapeHtml(w.num)}</div>
-          <div class="priority-flag ${w.priority}" title="${w.priority} priority"></div>
-          <div class="ticket-main">
-            <div class="ticket-customer">${w.seen === false ? '<span class="unseen-dot"></span>' : ''}${escapeHtml(w.customer || 'Unnamed customer')}</div>
-            <div class="ticket-desc">${escapeHtml(w.description || 'No description')}</div>
-            <div class="ticket-address">${escapeHtml(w.address || '')}</div>
-          </div>
+          <div class="priority-flag ${priority}" title="${priority} priority"></div>
+          ${ticketMain(w)}
           <div class="ticket-meta">
-            <span class="badge status-${w.status}">${statusLabel(w.status)}</span>
+            ${assigneeStack(w)}
+            <span class="badge status-${status}">${statusLabel(status)}</span>
           </div>
           ${dateHtml}
         </div>
@@ -205,13 +397,8 @@
     }).join('');
   }
 
-  function escapeHtml(str) {
-    const d = document.createElement('div');
-    d.textContent = str;
-    return d.innerHTML;
-  }
-
   function render() {
+    if (!me) return;
     renderFilters();
     renderList();
     renderBulkBar();
@@ -222,15 +409,21 @@
       : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><polyline points="8 12 11 15 16 9"/></svg> Select`;
     document.getElementById('navCalCount').textContent = workOrders.filter(w => w.appointmentDate).length;
     document.getElementById('navInvoiceCount').textContent = invoices.length;
+    document.getElementById('navTeamCount').textContent = members.filter(m => m.active).length;
+    document.getElementById('navAccountName').textContent = me.name;
+    document.getElementById('sideFooter').textContent = org.name + ' · v0.3';
     if (currentPage === 'calendar') renderCalendar();
     if (currentPage === 'invoices') renderInvoiceList();
+    if (currentPage === 'team') renderTeam();
+    if (currentPage === 'account') renderAccount();
   }
 
   function switchPage(page) {
+    if (page === 'team' && !isDesk()) page = 'orders';
     currentPage = page;
-    document.getElementById('ordersPage').classList.toggle('hidden', page !== 'orders');
-    document.getElementById('calendarPage').classList.toggle('hidden', page !== 'calendar');
-    document.getElementById('invoicesPage').classList.toggle('hidden', page !== 'invoices');
+    ['orders', 'calendar', 'invoices', 'team', 'account'].forEach(p => {
+      document.getElementById(p + 'Page').classList.toggle('hidden', p !== page);
+    });
     document.querySelectorAll('.nav-item[data-page]').forEach(el => {
       el.classList.toggle('active', el.dataset.page === page);
     });
@@ -311,7 +504,7 @@
       return `
         <div class="${classes.join(' ')}" data-date="${key}">
           <div class="cal-daynum">${c.date.getDate()}</div>
-          ${shown.map(w => `<div class="cal-chip status-${w.status}" data-id="${w.id}" title="${escapeHtml(w.customer || '')}">${escapeHtml(w.customer || 'Untitled')}</div>`).join('')}
+          ${shown.map(w => `<div class="cal-chip status-${safeStatus(w.status)} ${assignedToMe(w) ? 'mine' : ''}" data-id="${w.id}" title="${escapeHtml(w.customer || '')}">${escapeHtml(w.customer || 'Untitled')}</div>`).join('')}
           ${extra > 0 ? `<div class="cal-more">+${extra} more</div>` : ''}
         </div>
       `;
@@ -331,20 +524,16 @@
     agenda.innerHTML = `
       <div class="cal-agenda-header">
         <div class="cal-agenda-title">${label}${isToday ? '<span class="cal-agenda-today-tag">TODAY</span>' : ''}</div>
-        <button class="cal-agenda-add">+ Add for this day</button>
+        ${isDesk() ? '<button class="cal-agenda-add">+ Add for this day</button>' : ''}
       </div>
       ${list.length === 0 ? `<div class="cal-agenda-empty">No appointments scheduled this day.</div>` : `
       <div class="cal-agenda-list">
         ${list.map(w => `
           <div class="ticket" data-id="${w.id}">
             <div class="ticket-num">${escapeHtml(w.num)}</div>
-            <div class="priority-flag ${w.priority}"></div>
-            <div class="ticket-main">
-              <div class="ticket-customer">${w.seen === false ? '<span class="unseen-dot"></span>' : ''}${escapeHtml(w.customer || 'Unnamed customer')}</div>
-              <div class="ticket-desc">${escapeHtml(w.description || 'No description')}</div>
-              <div class="ticket-address">${escapeHtml(w.address || '')}</div>
-            </div>
-            <div class="ticket-meta"><span class="badge status-${w.status}">${statusLabel(w.status)}</span></div>
+            <div class="priority-flag ${safePriority(w.priority)}"></div>
+            ${ticketMain(w)}
+            <div class="ticket-meta">${assigneeStack(w)}<span class="badge status-${safeStatus(w.status)}">${statusLabel(safeStatus(w.status))}</span></div>
           </div>
         `).join('')}
       </div>`}
@@ -353,14 +542,16 @@
 
   document.getElementById('calendarPage').addEventListener('click', e => {
     const chip = e.target.closest('.cal-chip');
-    if (chip) { openPanel(chip.dataset.id); return; }
+    if (chip) { openPanel(Number(chip.dataset.id)); return; }
     const addBtn = e.target.closest('.cal-agenda-add');
-    if (addBtn) { openPanel(null, selectedDay); return; }
+    if (addBtn) { if (isDesk()) openPanel(null, selectedDay); return; }
     const ticket = e.target.closest('.ticket');
-    if (ticket) { openPanel(ticket.dataset.id); return; }
+    if (ticket) { openPanel(Number(ticket.dataset.id)); return; }
     const cell = e.target.closest('.cal-cell');
     if (cell) { selectedDay = cell.dataset.date; renderCalendar(); return; }
   });
+
+  // ---------- Select mode and bulk actions (service desk only) ----------
 
   function renderBulkBar() {
     const bar = document.getElementById('bulkBar');
@@ -370,18 +561,19 @@
     const allSelected = visible.length > 0 && visible.every(id => selectedIds.has(id));
     bar.innerHTML = `
       <div class="bulk-left">
-        <div class="select-box select-all-box ${allSelected ? 'checked' : ''}" onclick="toggleSelectAll()">${allSelected ? ICON_CHECK : ''}</div>
+        <div class="select-box select-all-box ${allSelected ? 'checked' : ''}" data-action="toggle-select-all">${allSelected ? ICON_CHECK : ''}</div>
         <span class="bulk-count">${selectedIds.size} selected</span>
       </div>
       <div class="bulk-actions">
         <span class="bulk-label">Mark as:</span>
-        ${STATUSES.map(s => `<button class="bulk-status-btn" onclick="bulkSetStatus('${s.id}')" ${selectedIds.size === 0 ? 'disabled' : ''}>${s.label}</button>`).join('')}
-        <button class="bulk-cancel" onclick="toggleSelectMode()">Cancel</button>
+        ${STATUSES.map(s => `<button class="bulk-status-btn" data-action="bulk-status" data-status="${s.id}" ${selectedIds.size === 0 ? 'disabled' : ''}>${s.label}</button>`).join('')}
+        <button class="bulk-cancel" data-action="toggle-select">Cancel</button>
       </div>
     `;
   }
 
   function toggleSelectMode() {
+    if (!isDesk()) return;
     selectMode = !selectMode;
     selectedIds.clear();
     render();
@@ -401,12 +593,17 @@
     render();
   }
 
-  function bulkSetStatus(status) {
+  async function bulkSetStatus(status) {
     if (selectedIds.size === 0) return;
-    workOrders.forEach(w => { if (selectedIds.has(w.id)) w.status = status; });
-    save();
-    selectedIds.clear();
-    render();
+    const ids = [...selectedIds];
+    try {
+      await api('POST', '/api/work-orders/bulk-status', { ids, status });
+      workOrders.forEach(w => { if (selectedIds.has(w.id)) w.status = status; });
+      selectedIds.clear();
+      render();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
   }
 
   // ---------- Swipe gestures ----------
@@ -416,7 +613,7 @@
     if (selectMode) return;
     const card = e.target.closest('.ticket');
     if (!card) return;
-    dragState = { id: card.dataset.id, el: card, wrap: card.closest('.ticket-swipe'), startX: e.clientX, dx: 0, moved: false };
+    dragState = { id: Number(card.dataset.id), el: card, wrap: card.closest('.ticket-swipe'), startX: e.clientX, dx: 0, moved: false };
     card.style.transition = 'none';
   });
 
@@ -476,38 +673,59 @@
   ticketListEl.addEventListener('click', e => {
     const card = e.target.closest('.ticket');
     if (!card) return;
-    if (selectMode) { toggleSelect(card.dataset.id); return; }
+    const id = Number(card.dataset.id);
+    if (selectMode) { toggleSelect(id); return; }
     if (card.dataset.suppressClick) return;
-    openPanel(card.dataset.id);
+    openPanel(id);
   });
 
-  function markDone(id) {
-    const w = workOrders.find(x => x.id === id);
+  // Swiping saves right away and puts it back if the server says no
+  async function markDone(id) {
+    const w = woById(id);
     if (!w) return;
+    if (!isDesk() && !assignedToMe(w)) {
+      toast("Only the people on this job can mark it done", 'error');
+      return;
+    }
+    const before = w.status;
     w.status = 'done';
-    save();
+    render();
+    try {
+      Object.assign(w, await api('PATCH', `/api/work-orders/${id}`, { status: 'done' }));
+    } catch (e) {
+      w.status = before;
+      toast(e.message, 'error');
+    }
     render();
   }
 
-  function markUnseen(id) {
-    const w = workOrders.find(x => x.id === id);
+  async function markUnseen(id) {
+    const w = woById(id);
     if (!w) return;
     w.seen = false;
-    save();
     render();
+    try {
+      await api('PUT', `/api/work-orders/${id}/seen`, { seen: false });
+    } catch (e) {
+      w.seen = true;
+      toast(e.message, 'error');
+      render();
+    }
   }
 
   // ---------- Panel ----------
   function renderStatusRow(selected) {
     const row = document.getElementById('statusRow');
+    row.classList.toggle('locked', !panelCanStatus);
     row.innerHTML = STATUSES.map(s => `
-      <div class="status-pill status-${s.id} ${selected === s.id ? 'selected' : ''}" data-status="${s.id}" onclick="selectStatus('${s.id}')">
+      <div class="status-pill status-${s.id} ${selected === s.id ? 'selected' : ''}" data-status="${s.id}" data-action="select-status">
         ${s.label}
       </div>
     `).join('');
   }
 
   function selectStatus(id) {
+    if (!panelCanStatus) return;
     document.querySelectorAll('.status-pill').forEach(el => {
       el.classList.toggle('selected', el.dataset.status === id);
     });
@@ -518,55 +736,100 @@
     return el ? el.dataset.status : 'new';
   }
 
+  function renderAssigneePicker() {
+    const picker = document.getElementById('assigneePicker');
+    const hint = document.getElementById('assigneeHint');
+    if (isDesk()) {
+      const contractors = members.filter(m => m.role === 'contractor' && (m.active || panelAssignees.has(m.id)));
+      if (!contractors.length) {
+        picker.innerHTML = '';
+        hint.textContent = 'No contractors yet. Add them on the Team page.';
+        return;
+      }
+      hint.textContent = panelAssignees.size ? '' : 'Tap everyone who should work this job.';
+      picker.innerHTML = contractors.map(m => `
+        <button type="button" class="assignee-chip ${panelAssignees.has(m.id) ? 'selected' : ''}" data-action="toggle-assignee" data-id="${m.id}" ${m.active ? '' : 'disabled'}>
+          <span class="avatar avatar-sm">${escapeHtml(initials(m.name))}</span>${escapeHtml(m.name)}${m.pending ? '<span class="chip-note">invite pending</span>' : ''}${m.active ? '' : '<span class="chip-note">deactivated</span>'}
+        </button>`).join('');
+    } else {
+      const people = [...panelAssignees].map(memberById).filter(Boolean);
+      hint.textContent = people.length ? '' : 'Nobody yet';
+      picker.innerHTML = people.map(m => `
+        <span class="assignee-chip static ${m.id === me.id ? 'selected' : ''}">
+          <span class="avatar avatar-sm">${escapeHtml(initials(m.name))}</span>${escapeHtml(m.name)}${m.id === me.id ? '<span class="chip-note">you</span>' : ''}
+        </span>`).join('');
+    }
+  }
+
+  function toggleAssignee(id) {
+    if (!isDesk()) return;
+    if (panelAssignees.has(id)) panelAssignees.delete(id);
+    else panelAssignees.add(id);
+    renderAssigneePicker();
+  }
+
+  const EDIT_FIELDS = ['f-customer', 'f-company', 'f-phone', 'f-priority', 'f-address', 'f-description', 'f-appointment'];
+
   function openPanel(id, prefillAppointment) {
-    editingId = id || null;
+    if (!id && !isDesk()) return;
+    const w = id ? woById(id) : null;
+    if (id && !w) return;
+    editingId = w ? w.id : null;
+    const desk = isDesk();
+    const mine = assignedToMe(w);
+    panelCanStatus = desk || mine;
+    panelAssignees = new Set(w ? w.assignees : []);
     const panel = document.getElementById('panel');
 
-    if (id) {
-      const w = workOrders.find(x => x.id === id);
+    document.getElementById('f-customer').style.borderColor = '';
+    if (w) {
       document.getElementById('panelLabel').textContent = w.num;
-      document.getElementById('panelTitle').textContent = 'Edit Work Order';
+      document.getElementById('panelTitle').textContent = desk ? 'Edit Work Order' : 'Work Order';
       document.getElementById('f-customer').value = w.customer || '';
+      document.getElementById('f-company').value = w.company || '';
       document.getElementById('f-phone').value = w.phone || '';
       document.getElementById('f-address').value = w.address || '';
       document.getElementById('f-description').value = w.description || '';
-      document.getElementById('f-priority').value = w.priority || 'normal';
+      document.getElementById('f-priority').value = safePriority(w.priority);
       document.getElementById('f-created').value = formatCreated(w.created);
       document.getElementById('f-appointment').value = w.appointmentDate || '';
       renderStatusRow(w.status);
-      document.getElementById('deleteBtn').style.display = 'block';
-      document.getElementById('pdfUploadSection').style.display = 'none';
-      document.getElementById('formDivider').style.display = 'none';
       document.getElementById('uploadNote').hidden = true;
-      document.getElementById('billJobBtn').style.display = 'flex';
 
       if (w.seen === false) {
         w.seen = true;
-        save();
+        api('PUT', `/api/work-orders/${w.id}/seen`, { seen: true }).catch(() => {});
         render();
       }
     } else {
       document.getElementById('panelLabel').textContent = nextTicketNum();
       document.getElementById('panelTitle').textContent = 'Create Work Order';
-      document.getElementById('f-customer').value = '';
-      document.getElementById('f-phone').value = '';
-      document.getElementById('f-address').value = '';
-      document.getElementById('f-description').value = '';
+      ['f-customer', 'f-company', 'f-phone', 'f-address', 'f-description'].forEach(f => { document.getElementById(f).value = ''; });
       document.getElementById('f-priority').value = 'normal';
       document.getElementById('f-created').value = formatCreated(Date.now());
       document.getElementById('f-appointment').value = prefillAppointment || '';
       renderStatusRow('new');
-      document.getElementById('deleteBtn').style.display = 'none';
-      document.getElementById('pdfUploadSection').style.display = 'flex';
-      document.getElementById('formDivider').style.display = 'flex';
       resetUpload();
-      document.getElementById('billJobBtn').style.display = 'none';
     }
 
-    panel.classList.add('open');
-    if (!id) setTimeout(() => document.getElementById('f-customer').focus(), 220);
-  }
+    // Contractors can look at every job but only change the status of their own (see work_orders.py)
+    EDIT_FIELDS.forEach(f => { document.getElementById(f).disabled = !desk; });
+    const note = document.getElementById('readonlyNote');
+    note.hidden = desk;
+    note.textContent = mine
+      ? "You're on this job. You can change its status and bill it. Everything else is up to the service desk."
+      : `You can see every job in ${org.name}, but only the people on this one can change it.`;
+    document.getElementById('saveBtn').hidden = !panelCanStatus;
+    document.getElementById('saveBtn').textContent = desk ? 'Save Work Order' : 'Save status';
+    document.getElementById('deleteBtn').style.display = desk && w ? 'block' : 'none';
+    document.getElementById('pdfUploadSection').style.display = desk && !w ? 'flex' : 'none';
+    document.getElementById('formDivider').style.display = desk && !w ? 'flex' : 'none';
+    document.getElementById('billJobBtn').style.display = w && panelCanStatus ? 'flex' : 'none';
+    renderAssigneePicker();
 
+    panel.classList.add('open');
+    if (!w) setTimeout(() => focusIfIdle(document.getElementById('f-customer')), 220);
+  }
 
   function closePanel() {
     document.getElementById('panel').classList.remove('open');
@@ -574,64 +837,93 @@
     render();
   }
 
-  function saveTicket() {
-    const customer = document.getElementById('f-customer').value.trim();
+  function replaceWo(updated) {
+    const i = workOrders.findIndex(x => x.id === updated.id);
+    if (i >= 0) workOrders[i] = updated;
+    else workOrders.unshift(updated);
+  }
+
+  async function saveTicket() {
+    const desk = isDesk();
+    const appointmentDate = document.getElementById('f-appointment').value;
+    let status = getSelectedStatus();
+    if (desk && appointmentDate && status === 'new') status = 'scheduled';
+    const btn = document.getElementById('saveBtn');
+
+    if (!desk) {
+      if (!editingId) return;
+      await withBusy(btn, async () => {
+        try {
+          replaceWo(await api('PATCH', `/api/work-orders/${editingId}`, { status }));
+          closePanel();
+        } catch (e) {
+          toast(e.message, 'error');
+        }
+      });
+      return;
+    }
+
+    const customer = val('f-customer');
     if (!customer) {
       document.getElementById('f-customer').focus();
       document.getElementById('f-customer').style.borderColor = 'var(--red)';
       return;
     }
-
-    const appointmentDate = document.getElementById('f-appointment').value;
-    let status = getSelectedStatus();
-    if (appointmentDate && status === 'new') status = 'scheduled';
-
     const data = {
       customer,
-      phone: document.getElementById('f-phone').value.trim(),
-      address: document.getElementById('f-address').value.trim(),
+      company: val('f-company'),
+      phone: val('f-phone'),
+      address: val('f-address'),
       description: document.getElementById('f-description').value.trim(),
       priority: document.getElementById('f-priority').value,
       status,
       appointmentDate,
-      seen: true,
+      // Deactivated people can't be on a job anymore, so they drop off when it's saved
+      assigneeIds: [...panelAssignees].filter(id => (memberById(id) || {}).active),
     };
 
-    if (editingId) {
-      const w = workOrders.find(x => x.id === editingId);
-      Object.assign(w, data);
-    } else {
-      const num = uploaded ? uploaded.num || nextTicketNum() : nextTicketNum();
-      const extra = uploaded ? { source: uploaded.source } : {};
-      workOrders.push({ id: cryptoId(), num, created: Date.now(), ...extra, ...data });
-    }
-
-    save();
-    closePanel();
-    render();
+    await withBusy(btn, async () => {
+      try {
+        if (editingId) {
+          replaceWo(await api('PATCH', `/api/work-orders/${editingId}`, data));
+        } else {
+          workOrders.unshift(await api('POST', '/api/work-orders', {
+            ...data,
+            num: uploaded && uploaded.num ? uploaded.num : '',
+            source: uploaded ? uploaded.method : 'manual',
+          }));
+        }
+        closePanel();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    });
   }
 
-  function deleteTicket() {
+  async function deleteTicket() {
     if (!editingId) return;
     if (!confirm('Delete this work order? This cannot be undone.')) return;
-    workOrders = workOrders.filter(x => x.id !== editingId);
-    save();
-    closePanel();
-    render();
+    try {
+      await api('DELETE', `/api/work-orders/${editingId}`);
+      workOrders = workOrders.filter(x => x.id !== editingId);
+      closePanel();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
   }
 
   // ---------- PDF upload ----------
-  // Sends the PDF to the local server (backend/server.py), which reads it and sends back
+  // Sends the PDF to the server (backend/parsers/), which reads it and sends back
   // a work order to fill the form with. Nothing gets saved until you hit Save.
 
-  let uploaded = null;   // { num, source } from the last PDF, so Save knows to use Catalyst's number
+  let uploaded = null;   // { num, method } from the last PDF, so Save keeps the company's own number
 
   function resetUpload() {
     uploaded = null;
     const box = document.getElementById('pdfUploadSection');
     box.classList.remove('loading', 'error', 'done');
     document.getElementById('pdfUploadTitle').textContent = 'Upload a work order PDF';
-    document.getElementById('pdfUploadSubtitle').textContent = 'Auto-fill this form from a scanned or emailed PDF';
+    document.getElementById('pdfUploadSubtitle').textContent = "Auto-fill this form from any company's PDF, emailed or scanned";
     document.getElementById('pdfInput').value = '';
     document.getElementById('uploadNote').hidden = true;
   }
@@ -648,45 +940,43 @@
     document.getElementById('pdfUploadSubtitle').textContent = subtitle;
   }
 
+  const READ_BY = {
+    catalyst: 'Read with the Catalyst reader',
+    keywords: 'Read from the labels on the form',
+    model: 'Read by the AI model',
+  };
+
   async function uploadPdf(file) {
     if (!file) return;
     resetUpload();
-    setUploadBox('loading', 'Reading ' + file.name + '...', 'Scans take a couple seconds');
+    setUploadBox('loading', 'Reading ' + file.name + '...', 'Most take a few seconds. If it needs the AI reader it can take up to a minute');
 
     const form = new FormData();
     form.append('file', file);
-    let res, body;
+    let body;
     try {
-      res = await fetch('/api/parse-work-order', { method: 'POST', body: form });
-      body = await res.json();
+      body = await api('POST', '/api/parse-work-order', form);
     } catch (e) {
-      // Usually means the page was opened as a file instead of through the server
-      setUploadBox('error', "Couldn't reach the server",
-        'Start it with: python3.14 -m uvicorn server:app --reload, then open http://localhost:8000');
-      return;
-    }
-    if (!res.ok) {
-      setUploadBox('error', "Couldn't read that PDF", body.detail || 'Something went wrong');
+      setUploadBox('error', "Couldn't read that PDF", e.message);
       return;
     }
 
     const w = body.workOrder;
-    uploaded = { num: w.num, source: w.source };
+    uploaded = { num: w.num, method: body.method };
     document.getElementById('panelLabel').textContent = w.num || nextTicketNum();
     document.getElementById('f-customer').value = w.customer || '';
+    document.getElementById('f-company').value = w.company || '';
     document.getElementById('f-phone').value = w.phone || '';
     document.getElementById('f-address').value = w.address || '';
     document.getElementById('f-description').value = w.description || '';
-    document.getElementById('f-priority').value = w.priority || 'normal';
+    document.getElementById('f-priority').value = safePriority(w.priority);
     document.getElementById('f-customer').style.borderColor = '';
 
-    const how = body.source === 'ocr' ? 'scan, read with OCR' : 'read from the PDF';
-    setUploadBox('done', 'Filled in from ' + file.name, how + '. Check it over, then hit Save');
+    const how = READ_BY[body.method] || 'Read';
+    setUploadBox('done', 'Filled in from ' + file.name, how + (body.source === 'ocr' ? ', from a scan' : '') + '. Check it over, then hit Save');
 
-    // Everything worth double checking goes in the yellow note. body.ambiguous gets left
-    // out on purpose, it's always Scheduled End Date / Key Code and neither one ends up on the work order
     const notes = [...body.warnings];
-    if (w.num && workOrders.some(x => x.num === w.num)) {
+    if (w.num && workOrders.some(x => x.num === w.num && (x.company || '') === (w.company || ''))) {
       notes.unshift('Work order ' + w.num + ' is already in the app. Saving this makes a second copy');
     }
     if (body.source === 'ocr') notes.push('This was a scan, so look over the spelling and numbers');
@@ -700,6 +990,8 @@
     el.hidden = false;
   }
 
+  document.getElementById('pdfInput').addEventListener('change', e => uploadPdf(e.target.files[0]));
+
   // Dragging a PDF onto the box works too
   (function () {
     const box = document.getElementById('pdfUploadSection');
@@ -708,7 +1000,7 @@
     box.addEventListener('drop', e => {
       e.preventDefault();
       box.classList.remove('dragover');
-      uploadPdf(e.dataTransfer.files[0]);
+      if (isDesk()) uploadPdf(e.dataTransfer.files[0]);
     });
   })();
 
@@ -718,39 +1010,30 @@
       else if (document.getElementById('invoicePanel').classList.contains('open')) closeInvoicePanel();
       else if (selectMode) toggleSelectMode();
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n' && me && isDesk()) {
       e.preventDefault();
       openPanel();
     }
   });
 
   // ---------- Invoices ----------
-  function loadInvoices() {
-    try {
-      const raw = localStorage.getItem(INVOICE_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveInvoices() {
-    localStorage.setItem(INVOICE_STORAGE_KEY, JSON.stringify(invoices));
-  }
-
   function nextInvoiceNum() {
     return invoices.reduce((m, i) => Math.max(m, i.num || 0), 100) + 1;
   }
 
   function invFmtMoney(n) {
     if (isNaN(n)) n = 0;
-    return '$' + n.toFixed(2);
+    return '$' + Number(n).toFixed(2);
   }
 
   function invFmtDateDisplay(iso) {
     if (!iso) return '—';
     const d = new Date(iso + 'T00:00:00');
     return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  }
+
+  function invLabel(num) {
+    return 'INV-' + String(num).padStart(4, '0');
   }
 
   function updateInvLinkedTag() {
@@ -773,11 +1056,11 @@
       <div class="item-row">
         <div class="field">
           <label>What you bought</label>
-          <input type="text" class="itemDesc" placeholder="2.4 gallon toilet fill valve" value="${prefill ? escapeHtml(prefill.desc || '') : ''}">
+          <input type="text" class="itemDesc" maxlength="200" placeholder="2.4 gallon toilet fill valve" value="${prefill ? escapeHtml(prefill.desc || '') : ''}">
         </div>
         <div class="field-row-2">
-          <div class="field"><label>Qty</label><input type="number" class="itemQty" min="0" step="1" value="${prefill ? prefill.qty : 1}"></div>
-          <div class="field"><label>Cost each</label><input type="number" class="itemCost" min="0" step="0.01" value="${prefill ? prefill.cost.toFixed(2) : '0.00'}"></div>
+          <div class="field"><label>Qty</label><input type="number" class="itemQty" min="0" step="1" value="${prefill ? Number(prefill.qty) || 0 : 1}"></div>
+          <div class="field"><label>Cost each</label><input type="number" class="itemCost" min="0" step="0.01" value="${prefill ? (Number(prefill.cost) || 0).toFixed(2) : '0.00'}"></div>
         </div>
         <div class="field">
           <label>Type</label>
@@ -819,8 +1102,8 @@
       const qty = parseFloat(card.querySelector('.itemQty').value) || 0;
       const cost = parseFloat(card.querySelector('.itemCost').value) || 0;
       const type = card.querySelector('.itemType').value;
-      return { desc, qty, cost, amount: qty * cost, type };
-    }).filter(i => i.desc || i.amount > 0);
+      return { desc, qty, cost, type };
+    }).filter(i => i.desc || i.qty * i.cost > 0);
   }
 
   function renderInvoiceReceipt(data) {
@@ -828,7 +1111,7 @@
     rows.push(`
       <tr>
         <td><strong>Labor</strong><span class="desc-sub">${escapeHtml(data.labor.desc || 'No description provided')}</span></td>
-        <td class="num">${data.labor.hours}</td>
+        <td class="num">${Number(data.labor.hours)}</td>
         <td class="num">${invFmtMoney(data.labor.rate)}</td>
         <td class="num">${invFmtMoney(data.labor.amount)}</td>
       </tr>
@@ -837,7 +1120,7 @@
       rows.push(`
         <tr>
           <td><strong>${escapeHtml(item.desc || 'Untitled item')}</strong><span class="type-badge">${escapeHtml(item.type)}</span></td>
-          <td class="num">${item.qty}</td>
+          <td class="num">${Number(item.qty)}</td>
           <td class="num">${invFmtMoney(item.cost)}</td>
           <td class="num">${invFmtMoney(item.amount)}</td>
         </tr>
@@ -846,7 +1129,7 @@
 
     document.getElementById('invReceipt').innerHTML = `
       <div class="eyebrow">Invoice</div>
-      <h3>INV-${String(data.num).padStart(4, '0')}${data.workOrderNum ? ` <span style="font-family:var(--mono);font-size:11px;color:var(--ink-faint);font-weight:500;">· ${escapeHtml(data.workOrderNum)}</span>` : ''}</h3>
+      <h3>${invLabel(Number(data.num))}${data.workOrderNum ? ` <span class="inv-wo-ref">· ${escapeHtml(data.workOrderNum)}</span>` : ''}</h3>
       <div class="inv-meta">
         <span>Bill to</span><strong>${escapeHtml(data.custName || '—')}</strong>
         <span>Email</span><span>${escapeHtml(data.custEmail || '—')}</span>
@@ -877,10 +1160,10 @@
     document.getElementById('inv-laborDesc').style.borderColor = '';
 
     if (existingInvoiceId) {
-      const inv = invoices.find(x => x.id === existingInvoiceId);
+      const inv = invoices.find(x => x.id === Number(existingInvoiceId));
       if (!inv) return;
       if (inv.workOrderId) linkedWorkOrder = { id: inv.workOrderId, num: inv.workOrderNum };
-      document.getElementById('invoicePanelLabel').textContent = 'INV-' + String(inv.num).padStart(4, '0');
+      document.getElementById('invoicePanelLabel').textContent = invLabel(inv.num);
       document.getElementById('inv-custName').value = inv.custName || '';
       document.getElementById('inv-custEmail').value = inv.custEmail || '';
       document.getElementById('inv-jobAddress').value = inv.jobAddress || '';
@@ -890,7 +1173,7 @@
       document.getElementById('inv-laborHours').value = inv.labor.hours;
       document.getElementById('inv-laborRate').value = inv.labor.rate;
       document.getElementById('inv-notes').value = inv.notes || '';
-      (inv.items.length ? inv.items : []).forEach(it => makeInvoiceItemRow(it));
+      inv.items.forEach(it => makeInvoiceItemRow(it));
       if (inv.items.length === 0) makeInvoiceItemRow();
       lastGeneratedInvoice = inv;
       renderInvoiceReceipt(inv);
@@ -899,7 +1182,8 @@
       const today = new Date();
       const due = new Date(today);
       due.setDate(due.getDate() + 30);
-      document.getElementById('invoicePanelLabel').textContent = 'INV-' + String(nextInvoiceNum()).padStart(4, '0');
+      // A contractor only sees their own invoices, so they can't know the next number. The server picks it
+      document.getElementById('invoicePanelLabel').textContent = isDesk() ? invLabel(nextInvoiceNum()) : 'New invoice';
       document.getElementById('inv-custName').value = fromWorkOrder ? (fromWorkOrder.customer || '') : '';
       document.getElementById('inv-custEmail').value = '';
       document.getElementById('inv-jobAddress').value = fromWorkOrder ? (fromWorkOrder.address || '') : '';
@@ -925,60 +1209,61 @@
 
   function billThisJob() {
     if (!editingId) return;
-    const w = workOrders.find(x => x.id === editingId);
+    const w = woById(editingId);
     if (!w) return;
     closePanel();
     openInvoicePanel(null, { id: w.id, num: w.num, customer: w.customer, address: w.address });
   }
 
-  function invGenerate() {
+  // The server works out the line amounts and the total itself (see invoices.py),
+  // so this only sends what was typed in
+  async function invGenerate() {
     const laborDesc = document.getElementById('inv-laborDesc').value.trim();
-    const laborHours = parseFloat(document.getElementById('inv-laborHours').value) || 0;
-    const laborRate = parseFloat(document.getElementById('inv-laborRate').value) || 0;
-    const laborAmount = laborHours * laborRate;
-
     if (!laborDesc) {
       document.getElementById('inv-laborDesc').focus();
       document.getElementById('inv-laborDesc').style.borderColor = 'var(--red)';
-      return;
+      return null;
     }
     document.getElementById('inv-laborDesc').style.borderColor = '';
 
-    const items = invCollectItems();
-    const total = laborAmount + items.reduce((sum, i) => sum + i.amount, 0);
-    const existing = editingInvoiceId ? invoices.find(x => x.id === editingInvoiceId) : null;
-
-    const data = {
-      id: existing ? existing.id : cryptoId(),
-      num: existing ? existing.num : nextInvoiceNum(),
+    const payload = {
       workOrderId: linkedWorkOrder ? linkedWorkOrder.id : null,
-      workOrderNum: linkedWorkOrder ? linkedWorkOrder.num : null,
-      custName: document.getElementById('inv-custName').value.trim(),
-      custEmail: document.getElementById('inv-custEmail').value.trim(),
-      jobAddress: document.getElementById('inv-jobAddress').value.trim(),
+      custName: val('inv-custName'),
+      custEmail: val('inv-custEmail'),
+      jobAddress: val('inv-jobAddress'),
       woDate: document.getElementById('inv-woDate').value,
       dueDate: document.getElementById('inv-dueDate').value,
       notes: document.getElementById('inv-notes').value.trim(),
-      labor: { desc: laborDesc, hours: laborHours, rate: laborRate, amount: laborAmount },
-      items,
-      total,
-      created: existing ? existing.created : Date.now(),
+      labor: {
+        desc: laborDesc,
+        hours: parseFloat(document.getElementById('inv-laborHours').value) || 0,
+        rate: parseFloat(document.getElementById('inv-laborRate').value) || 0,
+      },
+      items: invCollectItems(),
     };
 
-    if (existing) {
-      const idx = invoices.findIndex(x => x.id === existing.id);
-      invoices[idx] = data;
-    } else {
-      invoices.push(data);
-    }
-    editingInvoiceId = data.id;
-    saveInvoices();
+    let saved = null;
+    await withBusy(document.getElementById('invGenerateBtn'), async () => {
+      try {
+        saved = editingInvoiceId
+          ? await api('PUT', `/api/invoices/${editingInvoiceId}`, payload)
+          : await api('POST', '/api/invoices', payload);
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    });
+    if (!saved) return null;
 
-    lastGeneratedInvoice = data;
-    renderInvoiceReceipt(data);
+    const i = invoices.findIndex(x => x.id === saved.id);
+    if (i >= 0) invoices[i] = saved;
+    else invoices.unshift(saved);
+    editingInvoiceId = saved.id;
+    lastGeneratedInvoice = saved;
+    renderInvoiceReceipt(saved);
     document.getElementById('invReceiptWrap').style.display = 'block';
-    document.getElementById('invoicePanelLabel').textContent = 'INV-' + String(data.num).padStart(4, '0');
+    document.getElementById('invoicePanelLabel').textContent = invLabel(saved.num);
     render();
+    return saved;
   }
 
   function flashInvCopy() {
@@ -991,10 +1276,10 @@
   document.getElementById('invGenerateBtn').addEventListener('click', invGenerate);
 
   document.getElementById('invCopyBtn').addEventListener('click', async () => {
-    if (!lastGeneratedInvoice) { invGenerate(); if (!lastGeneratedInvoice) return; }
+    if (!lastGeneratedInvoice && !(await invGenerate())) return;
     const d = lastGeneratedInvoice;
     const lines = [];
-    lines.push(['Invoice Number', 'INV-' + String(d.num).padStart(4, '0')].join('\t'));
+    lines.push(['Invoice Number', invLabel(d.num)].join('\t'));
     if (d.workOrderNum) lines.push(['Linked Work Order', d.workOrderNum].join('\t'));
     lines.push(['Invoice Date', invFmtDateDisplay(d.woDate)].join('\t'));
     lines.push(['Payment Due', invFmtDateDisplay(d.dueDate)].join('\t'));
@@ -1003,12 +1288,12 @@
     lines.push(['Job Location', d.jobAddress].join('\t'));
     lines.push('');
     lines.push(['Item', 'Type', 'Quantity', 'Price', 'Amount'].join('\t'));
-    lines.push(['Labor', 'Labor', d.labor.hours, d.labor.rate.toFixed(2), d.labor.amount.toFixed(2)].join('\t'));
+    lines.push(['Labor', 'Labor', d.labor.hours, Number(d.labor.rate).toFixed(2), Number(d.labor.amount).toFixed(2)].join('\t'));
     d.items.forEach(item => {
-      lines.push([item.desc, item.type, item.qty, item.cost.toFixed(2), item.amount.toFixed(2)].join('\t'));
+      lines.push([item.desc, item.type, item.qty, Number(item.cost).toFixed(2), Number(item.amount).toFixed(2)].join('\t'));
     });
     lines.push('');
-    lines.push(['', '', '', 'Total', d.total.toFixed(2)].join('\t'));
+    lines.push(['', '', '', 'Total', Number(d.total).toFixed(2)].join('\t'));
     if (d.notes) { lines.push(''); lines.push(['Notes/Terms', d.notes].join('\t')); }
 
     const text = lines.join('\n');
@@ -1026,8 +1311,8 @@
     }
   });
 
-  document.getElementById('invPrintBtn').addEventListener('click', () => {
-    if (!lastGeneratedInvoice) invGenerate();
+  document.getElementById('invPrintBtn').addEventListener('click', async () => {
+    if (!lastGeneratedInvoice && !(await invGenerate())) return;
     window.print();
   });
 
@@ -1048,7 +1333,7 @@
     const sorted = [...invoices].sort((a, b) => b.created - a.created);
     list.innerHTML = sorted.map(inv => `
       <div class="ticket" data-invoice-id="${inv.id}">
-        <div class="ticket-num">INV-${String(inv.num).padStart(4, '0')}</div>
+        <div class="ticket-num">${invLabel(Number(inv.num))}</div>
         <div class="ticket-main">
           <div class="ticket-customer">${escapeHtml(inv.custName || 'Unnamed customer')}</div>
           <div class="ticket-desc">${escapeHtml(inv.labor.desc || 'No description')}</div>
@@ -1065,7 +1350,331 @@
   document.getElementById('invoiceList').addEventListener('click', e => {
     const card = e.target.closest('.ticket');
     if (!card) return;
-    openInvoicePanel(card.dataset.invoiceId);
+    openInvoicePanel(Number(card.dataset.invoiceId));
   });
 
-  render();
+  // ---------- Team (service desk only) ----------
+  // Works like Jira's user list. Adding someone makes an invite link to send them.
+  // People get deactivated, not deleted, so their name stays on the jobs they did.
+
+  function renderTeam() {
+    const active = members.filter(m => m.active);
+    document.getElementById('teamCount').textContent = active.length + (active.length === 1 ? ' person' : ' people');
+    const sorted = [...members].sort((a, b) => (a.active === b.active ? a.name.localeCompare(b.name) : a.active ? -1 : 1));
+    document.getElementById('memberList').innerHTML = sorted.map(m => {
+      const isMe = m.id === me.id;
+      const locked = isMe || m.isOwner;
+      const status = !m.active ? 'Deactivated' : m.pending ? 'Invite pending' : 'Active';
+      const statusCls = !m.active ? 'off' : m.pending ? 'pending' : 'on';
+      return `
+      <div class="member-row ${m.active ? '' : 'inactive'}">
+        <span class="avatar">${escapeHtml(initials(m.name))}</span>
+        <div class="member-main">
+          <div class="member-name">${escapeHtml(m.name)}${isMe ? '<span class="tag">You</span>' : ''}${m.isOwner ? '<span class="tag">Owner</span>' : ''}</div>
+          <div class="member-sub">${escapeHtml(m.email || '')}</div>
+        </div>
+        <span class="member-status ${statusCls}">${status}</span>
+        <select class="member-role" data-id="${m.id}" ${locked || !m.active ? 'disabled' : ''} aria-label="Role for ${escapeHtml(m.name)}">
+          <option value="contractor" ${m.role === 'contractor' ? 'selected' : ''}>Contractor</option>
+          <option value="service_desk" ${m.role === 'service_desk' ? 'selected' : ''}>Service desk</option>
+        </select>
+        <div class="member-actions">
+          ${m.active ? `<button class="select-btn" data-action="member-invite" data-id="${m.id}" type="button">${m.pending ? 'New invite link' : 'Password reset link'}</button>` : ''}
+          ${locked ? '' : `<button class="select-btn" data-action="member-toggle" data-id="${m.id}" type="button">${m.active ? 'Deactivate' : 'Reactivate'}</button>`}
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function showInviteBox(name, token, days, reset) {
+    document.getElementById('inviteBoxTitle').textContent = (reset ? 'Password reset link for ' : 'Invite link for ') + name;
+    document.getElementById('inviteLink').value = `${location.origin}/#invite=${token}`;
+    document.getElementById('inviteBoxHint').textContent =
+      `Send it to them by text or email. It works once and expires in ${days} days. ` +
+      'Whoever opens it can set the password for this account, so only send it to them.';
+    document.getElementById('inviteBox').hidden = false;
+    document.getElementById('inviteLink').select();
+  }
+
+  async function copyInvite() {
+    const input = document.getElementById('inviteLink');
+    try {
+      await navigator.clipboard.writeText(input.value);
+    } catch (e) {
+      input.select();
+      document.execCommand('copy');
+    }
+    toast('Copied the link');
+  }
+
+  document.getElementById('addMemberForm').addEventListener('submit', e => {
+    e.preventDefault();
+    withBusy(e.target.querySelector('button[type=submit]'), async () => {
+      try {
+        const res = await api('POST', '/api/members', { name: val('am-name'), email: val('am-email'), role: document.getElementById('am-role').value });
+        members.push(res.member);
+        e.target.reset();
+        showError('addMemberError', '');
+        showInviteBox(res.member.name, res.inviteToken, res.expiresDays, false);
+        render();
+      } catch (err) {
+        showError('addMemberError', err.message);
+      }
+    });
+  });
+
+  async function memberInvite(id) {
+    const m = memberById(id);
+    if (!m) return;
+    if (!m.pending && !confirm(`Make a password reset link for ${m.name}? Any link you made for them before stops working.`)) return;
+    try {
+      const res = await api('POST', `/api/members/${id}/invite`);
+      showInviteBox(m.name, res.inviteToken, res.expiresDays, !m.pending);
+      document.getElementById('inviteBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function memberToggle(id) {
+    const m = memberById(id);
+    if (!m) return;
+    if (m.active && !confirm(`Deactivate ${m.name}? They get signed out right away and can't sign in until you reactivate them. Their name stays on the jobs they were on.`)) return;
+    try {
+      Object.assign(m, await api('PATCH', `/api/members/${id}`, { active: !m.active }));
+      render();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  document.getElementById('memberList').addEventListener('change', async e => {
+    const sel = e.target.closest('select.member-role');
+    if (!sel) return;
+    const m = memberById(Number(sel.dataset.id));
+    if (!m) return;
+    const role = sel.value;
+    if (role === 'service_desk' && !confirm(`Make ${m.name} service desk? They'll be able to add and remove people and change every work order.`)) {
+      sel.value = m.role;
+      return;
+    }
+    try {
+      Object.assign(m, await api('PATCH', `/api/members/${m.id}`, { role }));
+      toast(`${m.name} is ${role === 'service_desk' ? 'service desk' : 'a contractor'} now`);
+      render();
+    } catch (err) {
+      sel.value = m.role;
+      toast(err.message, 'error');
+    }
+  });
+
+  // ---------- Account ----------
+
+  function renderAccount() {
+    document.getElementById('acctAvatar').textContent = initials(me.name);
+    document.getElementById('acctName').textContent = me.name;
+    document.getElementById('acctEmail').textContent = me.email;
+    document.getElementById('acctRole').textContent = (isDesk() ? 'Service desk' : 'Contractor') + ' at ' + org.name + (me.isOwner ? ' (owner)' : '');
+    document.getElementById('pw-username').value = me.email;
+    const local = readLocal();
+    document.getElementById('importLocalBtn').hidden = !(local.workOrders.length || local.invoices.length);
+  }
+
+  document.getElementById('passwordForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const cur = document.getElementById('pw-current');
+    const next = document.getElementById('pw-new');
+    document.getElementById('passwordOk').hidden = true;
+    withBusy(e.target.querySelector('button[type=submit]'), async () => {
+      try {
+        await api('POST', '/api/auth/password', { current: cur.value, new: next.value });
+        cur.value = ''; next.value = '';
+        showError('passwordError', '');
+        document.getElementById('passwordOk').hidden = false;
+      } catch (err) {
+        showError('passwordError', err.message);
+      }
+    });
+  });
+
+  // ---------- Work orders saved in the browser from before accounts ----------
+  // localStorage is per address, so whatever was saved at http://localhost:8000 only shows up
+  // there. The sign-in page offers a download of it, and the Account page can import that file
+  // on any server. Or a service desk person can import it straight from the browser it's in.
+
+  function readLocal() {
+    const out = { workOrders: [], invoices: [] };
+    try {
+      const wos = JSON.parse(localStorage.getItem(OLD_WO_KEY) || '[]');
+      const invs = JSON.parse(localStorage.getItem(OLD_INV_KEY) || '[]');
+      if (Array.isArray(wos)) out.workOrders = wos.filter(w => w && typeof w === 'object');
+      if (Array.isArray(invs)) out.invoices = invs.filter(i => i && typeof i === 'object' && i.labor);
+    } catch (e) { /* no localStorage, or junk in it */ }
+    return out;
+  }
+
+  function countText(d) {
+    const w = d.workOrders.length, i = d.invoices.length;
+    return `${w} work order${w === 1 ? '' : 's'}` + (i ? ` and ${i} invoice${i === 1 ? '' : 's'}` : '');
+  }
+
+  function updateLegacyNote() {
+    const d = readLocal();
+    const has = d.workOrders.length || d.invoices.length;
+    document.getElementById('legacyNote').hidden = !has;
+    if (has) document.getElementById('legacyText').textContent = `This browser has ${countText(d)} saved from before accounts. Sign in on the service desk to import them, or`;
+  }
+
+  function updateImportBanner() {
+    const d = readLocal();
+    const show = isDesk() && !importDismissed && (d.workOrders.length || d.invoices.length);
+    document.getElementById('importBanner').hidden = !show;
+    if (show) document.getElementById('importText').textContent = `This browser has ${countText(d)} saved from before accounts. Bring them into ${org.name}?`;
+  }
+
+  function downloadLocal() {
+    const d = readLocal();
+    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), from: location.origin, ...d }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'servicepilot-browser-backup.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const cut = (v, n) => String(v ?? '').slice(0, n);
+  const num = (v, max) => Math.min(max, Math.max(0, Number(v) || 0));
+  const date = v => (DATE_RE.test(v || '') ? v : '');
+
+  // The old records go through the same limits the server checks, so one weird
+  // old record doesn't make the whole import fail
+  function toImport(d) {
+    return {
+      workOrders: d.workOrders.slice(0, 5000).map((w, i) => ({
+        id: cut(w.id, 60) || 'old-' + i, num: cut(w.num, 40), company: cut(w.company, 100), customer: cut(w.customer, 120),
+        phone: cut(w.phone, 40), address: cut(w.address, 250), description: cut(w.description, 5000),
+        priority: cut(w.priority, 10) || 'normal', status: cut(w.status, 12) || 'new',
+        appointmentDate: date(w.appointmentDate), created: typeof w.created === 'number' ? w.created : null,
+      })),
+      invoices: d.invoices.slice(0, 5000).map(i => ({
+        workOrderId: i.workOrderId ? cut(i.workOrderId, 60) : null,
+        custName: cut(i.custName, 120), custEmail: cut(i.custEmail, 254), jobAddress: cut(i.jobAddress, 250),
+        woDate: date(i.woDate), dueDate: date(i.dueDate), notes: cut(i.notes, 2000),
+        labor: { desc: cut(i.labor.desc, 2000) || 'Work done', hours: num(i.labor.hours, 10000), rate: num(i.labor.rate, 100000) },
+        items: (Array.isArray(i.items) ? i.items : []).slice(0, 100).map(it => ({
+          desc: cut(it.desc, 200), qty: num(it.qty, 100000), cost: num(it.cost, 1000000),
+          type: ['Part', 'Labor', 'Labor billed to tenant'].includes(it.type) ? it.type : 'Part',
+        })),
+        created: typeof i.created === 'number' ? i.created : null,
+      })),
+    };
+  }
+
+  async function importLocal(d, fromThisBrowser) {
+    if (!d.workOrders.length && !d.invoices.length) { toast('Nothing to import', 'error'); return; }
+    if (!confirm(`Import ${countText(d)} into ${org.name}? Everyone in the organization will see them.`)) return;
+    try {
+      const res = await api('POST', '/api/import', toImport(d));
+      if (fromThisBrowser) {
+        // Kept under a different name instead of deleted, just in case
+        try {
+          localStorage.setItem(OLD_WO_KEY + '_imported', localStorage.getItem(OLD_WO_KEY) || '[]');
+          localStorage.setItem(OLD_INV_KEY + '_imported', localStorage.getItem(OLD_INV_KEY) || '[]');
+          localStorage.removeItem(OLD_WO_KEY);
+          localStorage.removeItem(OLD_INV_KEY);
+        } catch (e) { /* fine either way */ }
+      }
+      await refreshData();
+      updateImportBanner();
+      render();
+      toast(`Imported ${res.workOrders} work orders and ${res.invoices} invoices`);
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  document.getElementById('importFile').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    let d;
+    try {
+      d = JSON.parse(await file.text());
+    } catch (err) {
+      toast("That file isn't a ServicePilot backup", 'error');
+      return;
+    }
+    const data = {
+      workOrders: Array.isArray(d.workOrders) ? d.workOrders.filter(w => w && typeof w === 'object') : [],
+      invoices: Array.isArray(d.invoices) ? d.invoices.filter(i => i && typeof i === 'object' && i.labor) : [],
+    };
+    importLocal(data, false);
+  });
+
+  // ---------- Buttons ----------
+  // Every button and link says what it does with data-action="..." and this runs it.
+  // That's instead of inline onclick handlers, which the Content-Security-Policy blocks.
+
+  const ACTIONS = {
+    'switch-page': el => switchPage(el.dataset.page),
+    'show-signin': () => showAuth('signin'),
+    'show-signup': () => showAuth('signup'),
+    'new-work-order': () => openPanel(),
+    'toggle-select': toggleSelectMode,
+    'toggle-select-all': toggleSelectAll,
+    'bulk-status': el => bulkSetStatus(el.dataset.status),
+    'set-filter': el => setFilter(el.dataset.filter),
+    'select-status': el => selectStatus(el.dataset.status),
+    'toggle-assignee': el => toggleAssignee(Number(el.dataset.id)),
+    'cal-prev': calPrevMonth,
+    'cal-next': calNextMonth,
+    'cal-today': calGoToday,
+    'new-invoice': () => openInvoicePanel(),
+    'close-panel': closePanel,
+    'close-invoice': closeInvoicePanel,
+    'pick-pdf': pickPdf,
+    'bill-job': billThisJob,
+    'delete-ticket': deleteTicket,
+    'save-ticket': saveTicket,
+    'member-invite': el => memberInvite(Number(el.dataset.id)),
+    'member-toggle': el => memberToggle(Number(el.dataset.id)),
+    'copy-invite': copyInvite,
+    'sign-out': signOut,
+    'import-local': () => importLocal(readLocal(), true),
+    'dismiss-import': () => { importDismissed = true; updateImportBanner(); },
+    'pick-import-file': () => document.getElementById('importFile').click(),
+    'download-local': downloadLocal,
+  };
+
+  document.addEventListener('click', e => {
+    if (e.target.matches('input[type=file]')) return;     // the hidden file pickers sit inside clickable boxes
+    const el = e.target.closest('[data-action]');
+    if (!el || el.disabled) return;
+    const fn = ACTIONS[el.dataset.action];
+    if (!fn) return;
+    if (el.tagName === 'A') e.preventDefault();
+    fn(el, e);
+  });
+
+  // ---------- Starting up ----------
+
+  async function boot() {
+    const m = location.hash.match(/^#invite=([A-Za-z0-9_-]{10,100})$/);
+    if (m) {
+      inviteToken = m[1];
+      history.replaceState(null, '', location.pathname + location.search);
+      openInvite();
+      return;
+    }
+    try {
+      await signedIn(await api('GET', '/api/auth/me'));
+    } catch (e) {
+      showAuth('signin', e.status === 401 ? '' : e.message);
+    }
+  }
+
+  boot();

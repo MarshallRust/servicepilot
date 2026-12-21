@@ -20,6 +20,8 @@ from PIL import Image, ImageOps
 from pytesseract import pytesseract
 
 from .common import CONTACT_COLUMNS, split_shared_cell
+# Straightening isn't Catalyst specific, so it lives in parsers/ocr.py now
+from ..ocr import MAX_SKEW, skew_angle as _skew_angle
 
 OCR_DPI = 300
 SCALE = 72 / OCR_DPI     # multiply by this to go from pixels to points
@@ -81,32 +83,6 @@ def _dark_bars(lum):
             if bar["x1"] - bar["x0"] >= MIN_BAR_WIDTH:
                 bars.append(bar)
     return bars
-
-
-MAX_SKEW = 5      # degrees. If a scan is crooked more than this, someone needs to rescan it
-
-
-def _skew_angle(img):
-    """Figures out how crooked the page is and returns the angle to rotate it by.
-
-    It tries rotating the page a bunch of different amounts and keeps whichever one
-    makes the dark pixels stack up into the fewest rows. When the page is straight,
-    every line of text and every table border sits flat on the same rows of pixels.
-    When it's crooked they smear across a lot of rows.
-
-    I used to measure the tilt off the black bar, but past about 1 degree the bar is
-    too slanted to even find, so this uses the whole page instead."""
-    def score(small, angle):
-        dark = np.asarray(small.rotate(angle, resample=Image.BILINEAR, fillcolor=255)) < 128
-        rows = dark.sum(axis=1).astype(np.float64)
-        return float((rows ** 2).sum())    # squaring makes a few full rows beat a lot of half-full ones
-
-    # First a rough pass on a small copy of the page so it's fast, then a closer look
-    # around the best angle on a bigger copy
-    coarse_img, fine_img = img.reduce(4), img.reduce(2)
-    coarse = max(np.arange(-MAX_SKEW, MAX_SKEW + 0.01, 0.25), key=lambda a: score(coarse_img, a))
-    fine = max(np.arange(coarse - 0.25, coarse + 0.26, 0.05), key=lambda a: score(fine_img, a))
-    return round(float(fine), 2)
 
 
 def _load(path):

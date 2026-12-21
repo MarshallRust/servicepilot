@@ -3,12 +3,90 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="referrer" content="no-referrer">
 <title>ServicePilot</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="accounts.css">
 </head>
 <body>
 
-<div class="app">
+<!-- No inline event handlers or inline styles anywhere in here or in app.js. The server's
+     Content-Security-Policy blocks them so injected HTML can't run anything. Buttons say what
+     they do with data-action, and app.js has one listener that runs it. -->
+
+<div class="auth-screen" id="authScreen" hidden>
+  <div class="auth-card">
+    <div class="auth-brand"><span class="mark">SP</span><span>ServicePilot</span></div>
+
+    <form class="auth-form" id="signinForm" novalidate hidden>
+      <h2>Sign in</h2>
+      <div class="auth-notice" id="signinNotice" hidden></div>
+      <div class="field">
+        <label for="si-email">Email</label>
+        <input type="email" id="si-email" autocomplete="username" maxlength="254" required>
+      </div>
+      <div class="field">
+        <label for="si-password">Password</label>
+        <input type="password" id="si-password" autocomplete="current-password" maxlength="128" required>
+      </div>
+      <div class="auth-error" id="signinError" hidden></div>
+      <button class="btn btn-primary" type="submit">Sign in</button>
+      <p class="auth-switch">New to ServicePilot? <a href="#" data-action="show-signup">Create an organization</a></p>
+      <p class="auth-hint">Joining your team's ServicePilot? Ask your service desk for an invite link.</p>
+    </form>
+
+    <form class="auth-form" id="signupForm" novalidate hidden>
+      <h2>Create your organization</h2>
+      <p class="auth-sub">You'll be its owner, on the service desk. You can add contractors and other service desk people after.</p>
+      <div class="field">
+        <label for="su-org">Company name</label>
+        <input type="text" id="su-org" autocomplete="organization" maxlength="100" required>
+      </div>
+      <div class="field">
+        <label for="su-name">Your name</label>
+        <input type="text" id="su-name" autocomplete="name" maxlength="100" required>
+      </div>
+      <div class="field">
+        <label for="su-email">Email</label>
+        <input type="email" id="su-email" autocomplete="username" maxlength="254" required>
+      </div>
+      <div class="field">
+        <label for="su-password">Password</label>
+        <input type="password" id="su-password" autocomplete="new-password" maxlength="128" required>
+        <div class="field-hint">At least 12 characters. A few random words works well.</div>
+      </div>
+      <div class="auth-error" id="signupError" hidden></div>
+      <button class="btn btn-primary" type="submit">Create organization</button>
+      <p class="auth-switch">Already have an account? <a href="#" data-action="show-signin">Sign in</a></p>
+    </form>
+
+    <form class="auth-form" id="inviteForm" novalidate hidden>
+      <h2 id="inviteTitle">Join your team</h2>
+      <p class="auth-sub" id="inviteWho"></p>
+      <input type="email" id="iv-email" autocomplete="username" class="visually-hidden" tabindex="-1" aria-hidden="true">
+      <div class="field">
+        <label for="iv-password">Pick a password</label>
+        <input type="password" id="iv-password" autocomplete="new-password" maxlength="128" required>
+        <div class="field-hint">At least 12 characters. A few random words works well.</div>
+      </div>
+      <div class="field">
+        <label for="iv-password2">Type it again</label>
+        <input type="password" id="iv-password2" autocomplete="new-password" maxlength="128" required>
+      </div>
+      <div class="auth-error" id="inviteError" hidden></div>
+      <button class="btn btn-primary" type="submit" id="inviteSubmit">Set password and sign in</button>
+      <p class="auth-switch"><a href="#" data-action="show-signin">Back to sign in</a></p>
+    </form>
+
+    <div class="legacy-note" id="legacyNote" hidden>
+      <span id="legacyText"></span>
+      <a href="#" data-action="download-local">Download a copy</a>
+    </div>
+  </div>
+</div>
+
+<div class="app" id="app" hidden>
   <div class="sidebar">
     <div class="side-brand">
       <span class="mark">SP</span>
@@ -17,33 +95,37 @@
 
     <div class="nav-section">
       <div class="nav-label">Workspace</div>
-      <div class="nav-item active" data-page="orders" onclick="switchPage('orders')">
+      <div class="nav-item active" data-page="orders" data-action="switch-page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/></svg>
         <span class="label-text">Work Orders</span>
         <span class="badge-count" id="navCount">0</span>
       </div>
-      <div class="nav-item" data-page="calendar" onclick="switchPage('calendar')">
+      <div class="nav-item" data-page="calendar" data-action="switch-page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/></svg>
         <span class="label-text">Calendar</span>
         <span class="badge-count" id="navCalCount">0</span>
       </div>
-      <div class="nav-item" data-page="invoices" onclick="switchPage('invoices')">
+      <div class="nav-item" data-page="invoices" data-action="switch-page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h9l5 5v13a1 1 0 01-1 1H6a1 1 0 01-1-1V4a1 1 0 011-1z"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
         <span class="label-text">Invoices</span>
         <span class="badge-count" id="navInvoiceCount">0</span>
+      </div>
+      <div class="nav-item desk-only" data-page="team" data-action="switch-page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>
+        <span class="label-text">Team</span>
+        <span class="badge-count" id="navTeamCount">0</span>
       </div>
     </div>
 
     <div class="nav-section">
       <div class="nav-label">Account</div>
-      <div class="nav-item disabled">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
-        <span class="label-text">Settings</span>
-        <span class="soon">Soon</span>
+      <div class="nav-item" data-page="account" data-action="switch-page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span class="label-text" id="navAccountName">Account</span>
       </div>
     </div>
 
-    <div class="sidebar-footer">v0.2 — local</div>
+    <div class="sidebar-footer" id="sideFooter">v0.3</div>
   </div>
 
   <div class="main-pane">
@@ -51,11 +133,11 @@
       <div class="topbar">
         <h1>Work Orders<span class="count-pill" id="topCount"></span></h1>
         <div class="topbar-actions">
-          <button class="select-btn" id="selectToggleBtn" onclick="toggleSelectMode()">
+          <button class="select-btn desk-only" id="selectToggleBtn" data-action="toggle-select">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><polyline points="8 12 11 15 16 9"/></svg>
             Select
           </button>
-          <button class="new-btn" onclick="openPanel()">
+          <button class="new-btn desk-only" data-action="new-work-order">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             New Work Order
             <span class="kbd">⌘N</span>
@@ -63,6 +145,13 @@
         </div>
       </div>
 
+      <div class="import-banner" id="importBanner" hidden>
+        <span id="importText"></span>
+        <div class="import-actions">
+          <button class="select-btn" data-action="import-local" type="button">Import them</button>
+          <button class="select-btn" data-action="dismiss-import" type="button">Not now</button>
+        </div>
+      </div>
       <div class="filter-row" id="filterRow"></div>
       <div class="bulk-bar" id="bulkBar"></div>
 
@@ -75,14 +164,14 @@
       <div class="topbar">
         <h1>Calendar</h1>
         <div class="cal-nav">
-          <button class="cal-nav-btn" onclick="calPrevMonth()" aria-label="Previous month">
+          <button class="cal-nav-btn" data-action="cal-prev" aria-label="Previous month">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
           <span class="cal-month-label" id="calMonthLabel"></span>
-          <button class="cal-nav-btn" onclick="calNextMonth()" aria-label="Next month">
+          <button class="cal-nav-btn" data-action="cal-next" aria-label="Next month">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
           </button>
-          <button class="select-btn" onclick="calGoToday()">Today</button>
+          <button class="select-btn" data-action="cal-today">Today</button>
         </div>
       </div>
 
@@ -100,7 +189,7 @@
     <div class="page-view hidden" id="invoicesPage">
       <div class="topbar">
         <h1>Invoices<span class="count-pill" id="invoiceTopCount"></span></h1>
-        <button class="new-btn" onclick="openInvoicePanel()">
+        <button class="new-btn" data-action="new-invoice">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           New Invoice
         </button>
@@ -109,12 +198,103 @@
         <div class="ticket-list" id="invoiceList"></div>
       </div>
     </div>
+
+    <div class="page-view hidden" id="teamPage">
+      <div class="topbar">
+        <h1>Team<span class="count-pill" id="teamCount"></span></h1>
+      </div>
+      <div class="list-scroll">
+        <div class="page-narrow">
+          <form class="card-form" id="addMemberForm" novalidate>
+            <div class="card-title">Add someone</div>
+            <p class="card-sub">They get a link to pick their password. Contractors see every job and can update the ones they're on. Service desk can do everything, including this page.</p>
+            <div class="team-add-row">
+              <div class="field">
+                <label for="am-name">Name</label>
+                <input type="text" id="am-name" maxlength="100" autocomplete="off" required>
+              </div>
+              <div class="field">
+                <label for="am-email">Email</label>
+                <input type="email" id="am-email" maxlength="254" autocomplete="off" required>
+              </div>
+              <div class="field">
+                <label for="am-role">Role</label>
+                <select id="am-role">
+                  <option value="contractor">Contractor</option>
+                  <option value="service_desk">Service desk</option>
+                </select>
+              </div>
+            </div>
+            <div class="auth-error" id="addMemberError" hidden></div>
+            <button class="new-btn" type="submit">Create invite link</button>
+          </form>
+
+          <div class="invite-box" id="inviteBox" hidden>
+            <div class="card-title" id="inviteBoxTitle"></div>
+            <div class="invite-row">
+              <input type="text" id="inviteLink" readonly>
+              <button class="select-btn" data-action="copy-invite" type="button">Copy</button>
+            </div>
+            <div class="field-hint" id="inviteBoxHint"></div>
+          </div>
+
+          <div class="member-list" id="memberList"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="page-view hidden" id="accountPage">
+      <div class="topbar">
+        <h1>Account</h1>
+      </div>
+      <div class="list-scroll">
+        <div class="page-narrow">
+          <div class="account-card">
+            <div class="avatar avatar-lg" id="acctAvatar"></div>
+            <div>
+              <div class="member-name" id="acctName"></div>
+              <div class="member-sub" id="acctEmail"></div>
+              <div class="member-sub" id="acctRole"></div>
+            </div>
+          </div>
+
+          <form class="card-form" id="passwordForm" novalidate>
+            <div class="card-title">Change password</div>
+            <input type="email" id="pw-username" autocomplete="username" class="visually-hidden" tabindex="-1" aria-hidden="true">
+            <div class="field">
+              <label for="pw-current">Current password</label>
+              <input type="password" id="pw-current" autocomplete="current-password" maxlength="128" required>
+            </div>
+            <div class="field">
+              <label for="pw-new">New password</label>
+              <input type="password" id="pw-new" autocomplete="new-password" maxlength="128" required>
+              <div class="field-hint">At least 12 characters. Changing it signs you out everywhere else.</div>
+            </div>
+            <div class="auth-error" id="passwordError" hidden></div>
+            <div class="form-ok" id="passwordOk" hidden>Password changed.</div>
+            <button class="new-btn" type="submit">Change password</button>
+          </form>
+
+          <div class="card-form desk-only" id="importCard">
+            <div class="card-title">Bring over old work orders</div>
+            <p class="card-sub" id="importCardText">Before accounts, work orders were saved in each browser. If you downloaded a copy from the sign-in page, import it here.</p>
+            <div class="import-actions">
+              <button class="select-btn" data-action="import-local" type="button" id="importLocalBtn" hidden>Import from this browser</button>
+              <button class="select-btn" data-action="pick-import-file" type="button">Import a downloaded copy</button>
+              <input type="file" id="importFile" accept="application/json,.json" hidden>
+            </div>
+          </div>
+
+          <button class="btn btn-danger signout-btn" data-action="sign-out" type="button">Sign out</button>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 
 <div class="panel" id="panel">
   <div class="panel-header">
-    <button class="back-btn" onclick="closePanel()">
+    <button class="back-btn" data-action="close-panel" aria-label="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
     <div>
@@ -124,17 +304,19 @@
   </div>
 
   <div class="panel-body">
-    <div class="pdf-upload-box" id="pdfUploadSection" onclick="pickPdf()">
+    <div class="pdf-upload-box" id="pdfUploadSection" data-action="pick-pdf">
       <svg class="pdf-upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/><line x1="9" y1="11" x2="12" y2="11"/></svg>
       <div class="pdf-upload-text">
         <div class="title" id="pdfUploadTitle">Upload a work order PDF</div>
-        <div class="subtitle" id="pdfUploadSubtitle">Auto-fill this form from a scanned or emailed PDF</div>
+        <div class="subtitle" id="pdfUploadSubtitle">Auto-fill this form from any company's PDF, emailed or scanned</div>
       </div>
       <span class="pdf-upload-tag">PDF</span>
-      <input type="file" id="pdfInput" accept="application/pdf,.pdf" hidden onchange="uploadPdf(this.files[0])">
+      <input type="file" id="pdfInput" accept="application/pdf,.pdf" hidden>
     </div>
     <div class="upload-note" id="uploadNote" hidden></div>
     <div class="form-divider" id="formDivider"><span>or enter manually</span></div>
+
+    <div class="readonly-note" id="readonlyNote" hidden></div>
 
     <div class="field">
       <label>Status</label>
@@ -142,17 +324,22 @@
     </div>
 
     <div class="field">
-      <label>Customer name</label>
-      <input type="text" id="f-customer" placeholder="e.g. Maria Chen">
+      <label for="f-customer">Customer name</label>
+      <input type="text" id="f-customer" maxlength="120" placeholder="e.g. Maria Chen">
+    </div>
+
+    <div class="field">
+      <label for="f-company">Company</label>
+      <input type="text" id="f-company" maxlength="100" placeholder="Who sent the work order, e.g. Catalyst Property Management">
     </div>
 
     <div class="field-row">
       <div class="field">
-        <label>Phone</label>
-        <input type="text" id="f-phone" placeholder="(801) 555-0192">
+        <label for="f-phone">Phone</label>
+        <input type="text" id="f-phone" maxlength="40" placeholder="(801) 555-0192">
       </div>
       <div class="field">
-        <label>Priority</label>
+        <label for="f-priority">Priority</label>
         <select id="f-priority">
           <option value="low">Low</option>
           <option value="normal" selected>Normal</option>
@@ -163,42 +350,48 @@
     </div>
 
     <div class="field">
-      <label>Address</label>
-      <input type="text" id="f-address" placeholder="123 Willow St, Unit 4">
+      <label for="f-address">Address</label>
+      <input type="text" id="f-address" maxlength="250" placeholder="123 Willow St, Unit 4">
     </div>
 
     <div class="field">
-      <label>Description</label>
-      <textarea id="f-description" placeholder="What needs to be done..."></textarea>
+      <label for="f-description">Description</label>
+      <textarea id="f-description" maxlength="5000" placeholder="What needs to be done..."></textarea>
+    </div>
+
+    <div class="field">
+      <label>Assigned to</label>
+      <div class="assignee-picker" id="assigneePicker"></div>
+      <div class="field-hint" id="assigneeHint"></div>
     </div>
 
     <div class="field-row">
       <div class="field">
-        <label>Creation date</label>
+        <label for="f-created">Creation date</label>
         <input type="text" id="f-created" disabled>
       </div>
       <div class="field">
-        <label>Appointment scheduled</label>
+        <label for="f-appointment">Appointment scheduled</label>
         <input type="date" id="f-appointment">
       </div>
     </div>
     <div class="field-hint">Optional. Add a date and this ticket is marked Scheduled and will show up on the calendar.</div>
 
-    <button class="bill-job-btn" id="billJobBtn" style="display:none;" onclick="billThisJob()">
+    <button class="bill-job-btn start-hidden" id="billJobBtn" data-action="bill-job">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h9l5 5v13a1 1 0 01-1 1H6a1 1 0 01-1-1V4a1 1 0 011-1z"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg>
       Generate invoice for this job
     </button>
   </div>
 
   <div class="panel-footer">
-    <button class="btn btn-danger" id="deleteBtn" onclick="deleteTicket()" style="display:none;">Delete</button>
-    <button class="btn btn-primary" onclick="saveTicket()">Save Work Order</button>
+    <button class="btn btn-danger start-hidden" id="deleteBtn" data-action="delete-ticket">Delete</button>
+    <button class="btn btn-primary" id="saveBtn" data-action="save-ticket">Save Work Order</button>
   </div>
 </div>
 
 <div class="panel" id="invoicePanel">
   <div class="panel-header">
-    <button class="back-btn" onclick="closeInvoicePanel()">
+    <button class="back-btn" data-action="close-invoice" aria-label="Close">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
     <div>
@@ -208,31 +401,31 @@
   </div>
 
   <div class="panel-body" id="invoicePanelBody">
-    <div class="inv-linked-tag" id="invLinkedTag" style="display:none;"></div>
+    <div class="inv-linked-tag start-hidden" id="invLinkedTag"></div>
 
     <div class="inv-section">
       <div class="inv-section-title">Job &amp; customer</div>
       <div class="field">
-        <label>Customer name</label>
-        <input type="text" id="inv-custName" placeholder="Maria Chen">
+        <label for="inv-custName">Customer name</label>
+        <input type="text" id="inv-custName" maxlength="120" placeholder="Maria Chen">
       </div>
       <div class="field-row">
         <div class="field">
-          <label>Customer email</label>
-          <input type="email" id="inv-custEmail" placeholder="name@email.com">
+          <label for="inv-custEmail">Customer email</label>
+          <input type="email" id="inv-custEmail" maxlength="254" placeholder="name@email.com">
         </div>
         <div class="field">
-          <label>Job address</label>
-          <input type="text" id="inv-jobAddress" placeholder="412 Willow St, Unit 4">
+          <label for="inv-jobAddress">Job address</label>
+          <input type="text" id="inv-jobAddress" maxlength="250" placeholder="412 Willow St, Unit 4">
         </div>
       </div>
       <div class="field-row">
         <div class="field">
-          <label>Invoice date</label>
+          <label for="inv-woDate">Invoice date</label>
           <input type="date" id="inv-woDate">
         </div>
         <div class="field">
-          <label>Payment due</label>
+          <label for="inv-dueDate">Payment due</label>
           <input type="date" id="inv-dueDate">
         </div>
       </div>
@@ -241,16 +434,16 @@
     <div class="inv-section">
       <div class="inv-section-title">Labor <span class="inv-required-tag">Required</span></div>
       <div class="field">
-        <label>Explanation of work done</label>
-        <textarea id="inv-laborDesc" placeholder="Replaced toilet fill valve, diagnosed and fixed sprinkler leak..."></textarea>
+        <label for="inv-laborDesc">Explanation of work done</label>
+        <textarea id="inv-laborDesc" maxlength="2000" placeholder="Replaced toilet fill valve, diagnosed and fixed sprinkler leak..."></textarea>
       </div>
       <div class="field-row">
         <div class="field">
-          <label>Hours</label>
+          <label for="inv-laborHours">Hours</label>
           <input type="number" id="inv-laborHours" min="0" step="0.25" value="1">
         </div>
         <div class="field">
-          <label>Rate ($/hr)</label>
+          <label for="inv-laborRate">Rate ($/hr)</label>
           <input type="number" id="inv-laborRate" min="0" step="0.01" value="25.00">
         </div>
       </div>
@@ -265,13 +458,13 @@
     <div class="inv-section">
       <div class="inv-section-title">Notes / terms</div>
       <div class="field">
-        <textarea id="inv-notes" placeholder="Any notes for the customer..."></textarea>
+        <textarea id="inv-notes" maxlength="2000" placeholder="Any notes for the customer..."></textarea>
       </div>
     </div>
 
-    <button class="btn btn-primary" id="invGenerateBtn" type="button" style="margin-bottom: 18px;">Generate invoice</button>
+    <button class="btn btn-primary inv-generate-btn" id="invGenerateBtn" type="button">Generate invoice</button>
 
-    <div class="inv-receipt-wrap" id="invReceiptWrap" style="display:none;">
+    <div class="inv-receipt-wrap start-hidden" id="invReceiptWrap">
       <div class="inv-receipt" id="invReceipt"></div>
       <div class="inv-receipt-tear"></div>
       <div class="inv-receipt-actions">
@@ -282,6 +475,8 @@
     </div>
   </div>
 </div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
 <script src="app.js"></script>
 

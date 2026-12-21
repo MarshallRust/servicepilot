@@ -94,12 +94,12 @@ def to_work_order(result):
     work_order = {
         # Catalyst's own number, so it matches what's on their paperwork
         "num": fields.get("W.O. #", "").strip(),
+        "company": "Catalyst Property Management",
         "customer": customer,
         "phone": _phone(fields, contact),
         "address": _address(fields.get("Location", "")),
         "description": _description(fields.get("Description", "")),
         "priority": _priority(fields.get("Priority", ""), warnings),
-        "source": "catalyst",
     }
     if not work_order["num"]:
         warnings.append("Couldn't find the W.O. #")

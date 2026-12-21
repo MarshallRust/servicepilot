@@ -15,4 +15,9 @@ venv/
 # Real work orders (client data) - keep local only
 *.pdf
 backend/pdfs/
+# Except the made-up ones the tests use. Nothing real in these
+!backend/tests/fixtures/*.pdf
 backend/images/
+
+# The database. Has everyone's work orders and accounts in it, so never commit it
+backend/data/

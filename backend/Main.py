@@ -1,7 +1,8 @@
 """Runs every PDF in backend/pdfs/ through the parser and prints what it got.
 
-    python3 backend/Main.py          reads each PDF the normal way
-    python3 backend/Main.py --ocr    makes every PDF go through the scan reader,
+    python3 Main.py                  reads each PDF the normal way, same as an upload
+    python3 Main.py some.pdf ...     just those PDFs (tests/fixtures/*.pdf works too)
+    python3 Main.py --ocr            makes every PDF go through Catalyst's scan reader,
                                      even if it has text, to see how the OCR does
 """
 import json
@@ -25,7 +26,8 @@ def main():
     if force_ocr:
         from parsers.catalyst.scan import parse_scan
 
-    for pdf in sorted(PDF_FOLDER.glob("*.pdf")):
+    picked = [Path(a) for a in sys.argv[1:] if not a.startswith("--")]
+    for pdf in picked or sorted(PDF_FOLDER.glob("*.pdf")):
         print("=" * 60)
         print(f"File:   {pdf.name}")
         try:
@@ -34,9 +36,11 @@ def main():
             # One bad PDF shouldn't stop the rest
             print(f"Method: couldn't read it ({e})")
             continue
-        method = METHODS.get(result["source"], result["source"])
         if force_ocr:
-            method += ", forced with --ocr"
+            method = "OCR, forced with --ocr"
+        else:
+            method = f'{result["method"]} reader, {METHODS.get(result["source"], result["source"])}'
+
         print(f"Method: {method}")
         print("=" * 60)
         print(json.dumps(result, indent=2))

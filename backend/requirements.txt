@@ -2,16 +2,25 @@
 pdfplumber
 
 # Scanned PDFs also need these, plus poppler and tesseract:
-#   brew install poppler tesseract
+#   brew install poppler tesseract                  (Mac)
+#   sudo apt install poppler-utils tesseract-ocr    (Linux)
 pdf2image
 pytesseract
 numpy
 pillow
 
-# The local server
+# The server
 fastapi
 uvicorn
 python-multipart
 
+# Accounts and the database
+sqlalchemy>=2.0
+argon2-cffi>=23.1
+
 # Tests
 pytest
+httpx
+
+# Only for remaking the fake work orders in tests/fixtures (python -m tests.make_fixtures)
+reportlab

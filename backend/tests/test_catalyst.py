@@ -78,7 +78,13 @@ def check_all():
 
     results = {}
     for pdf in PDFS:
-        scan = parse_scan(pdf)
+        try:
+            scan = parse_scan(pdf)
+        except ValueError as e:
+            # Not a Catalyst form at all (the lease that's in pdfs/), so there's nothing to check.
+            # If it's one with a text copy though, the scan reader should have read it
+            results[pdf.name] = [f"scan reader couldn't read it: {e}"] if text_results[pdf] else None
+            continue
         key = text_results[pdf] or keys.get(scan["fields"].get("W.O. #", "").strip())
         results[pdf.name] = _diff(key, scan) if key else None
     return results
@@ -95,7 +101,7 @@ if __name__ == "__main__":
     # So it can run without pytest installed
     for name, problems in check_all().items():
         if problems is None:
-            print(f"{name}: skipped, it's a scan and there's no text copy with the same W.O. # to check it against")
+            print(f"{name}: skipped, it's not a Catalyst form or there's no text copy with the same W.O. # to check it against")
             continue
         print(f"{name}: {'OK' if not problems else ''}")
         for line in problems:

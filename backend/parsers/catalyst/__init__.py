@@ -15,9 +15,35 @@ parse(path) figures out which one it is and gives back:
       "warnings":  [str],               anything else I should look at by hand
     }
 """
+import re
+
 import pdfplumber
 
 from .common import GREY, color
+
+
+def detect(path):
+    """Quick look at whether a PDF could be Catalyst's, before doing any real work.
+    "text" means it's one of their emailed ones. "scan" means it's a scan, and the only
+    way to know if it's theirs is to try. None means it's someone else's."""
+    with pdfplumber.open(path) as pdf:
+        page = pdf.pages[0]
+        words = page.extract_words()
+        text = " ".join(w["text"] for w in words)
+        has_cells = any(color(r) == GREY for r in page.rects)
+    if len(words) < 5:
+        return "scan"
+    if "Work Order Detail" in text:
+        return "text" if has_cells else "scan"    # no grey boxes means a scanner stuck its own OCR text on it
+    return None
+
+
+def looks_right(result):
+    """True if what came back is really a Catalyst work order. A scan from somebody else
+    can have a dark bar in about the right spot, and then the template reads junk out
+    of the wrong places."""
+    f = result["fields"]
+    return bool(re.fullmatch(r"\d{3,8}", f.get("W.O. #", "").strip())) and any(c.isdigit() for c in f.get("Location", ""))
 
 
 def parse(path):

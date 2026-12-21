@@ -1,0 +1,76 @@
+{
+  "inline_form": {
+    "keywords": true,
+    "num": "4471",
+    "company": "Pinecrest Rentals LLC",
+    "customer": "Dana Whitfield",
+    "phone": "(435) 555-0148",
+    "address": "418 W 300 S Unit 12B, Logan, UT 84321",
+    "description": "Bathroom sink drains really slow",
+    "priority": "normal"
+  },
+  "header_rows": {
+    "keywords": true,
+    "num": "MC-20931",
+    "company": "Ironwood Residential",
+    "customer": "Luis Ortega",
+    "phone": "435-555-0177",
+    "address": "1550 N 400 E Apt 7, Logan, UT 84341",
+    "description": "No heat in the unit since last night",
+    "priority": "urgent"
+  },
+  "sectioned_table": {
+    "keywords": true,
+    "num": "JR-0582",
+    "company": "Juniper Ridge Property Co.",
+    "customer": "Priya Raman",
+    "phone": "(435) 555-0163",
+    "address": "92 E Center St Suite 3, Providence, UT 84332",
+    "description": "Garbage disposal hums but doesn't spin",
+    "priority": "high"
+  },
+  "vendor_portal": {
+    "keywords": true,
+    "num": "3318-1",
+    "company": "Bear Lake Property Management",
+    "customer": "Tom & Ellen Vasquez",
+    "phone": "(435) 555-0191",
+    "address": "77 S 100 W Unit 4, Hyde Park, UT 84318",
+    "description": "Front door deadbolt sticks",
+    "priority": "normal"
+  },
+  "email_note": {
+    "keywords": false,
+    "num": "SH-7710",
+    "company": "Sage Hollow Property Management",
+    "customer": "Maria Feld",
+    "phone": "435-555-0142",
+    "address": "412 Oak St unit B, North Logan",
+    "description": "garbage disposal is jammed",
+    "priority": "normal"
+  },
+  "blank_template": {
+    "keywords": false,
+    "blank": true
+  },
+  "inline_form_scan": {
+    "keywords": true,
+    "num": "4471",
+    "company": "Pinecrest Rentals LLC",
+    "customer": "Dana Whitfield",
+    "phone": "(435) 555-0148",
+    "address": "418 W 300 S Unit 12B, Logan, UT 84321",
+    "description": "Bathroom sink drains really slow",
+    "priority": "normal"
+  },
+  "header_rows_scan": {
+    "keywords": true,
+    "num": "MC-20931",
+    "company": "Ironwood Residential",
+    "customer": "Luis Ortega",
+    "phone": "435-555-0177",
+    "address": "1550 N 400 E Apt 7, Logan, UT 84341",
+    "description": "No heat in the unit since last night",
+    "priority": "urgent"
+  }
+}
