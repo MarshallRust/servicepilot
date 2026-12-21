@@ -1,0 +1,11 @@
+# Runs backup.sh once. servicepilot-backup.timer starts it every night.
+# See how the last one went:  journalctl -u servicepilot-backup -n 20
+
+[Unit]
+Description=Back up ServicePilot's database
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/servicepilot.env
+ExecStart=/home/marshallrust/servicepilot/deploy/backup.sh

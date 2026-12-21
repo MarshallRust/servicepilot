@@ -4,22 +4,44 @@ organizations, so they don't step on each other. Runs on a throwaway database.
 
     cd backend
     python -m pytest tests/test_api.py
+
+That's a throwaway SQLite file, which is quick. To run the same tests on Postgres, point
+SP_TEST_DATABASE_URL at a database whose name ends in _test. It gets wiped first:
+
+    docker exec servicepilot-db createdb -U servicepilot servicepilot_test     (once)
+    SP_TEST_DATABASE_URL=postgresql+psycopg://servicepilot:PASSWORD@127.0.0.1:5433/servicepilot_test \
+        python -m pytest tests/test_api.py
 """
 import os
 import re
 import tempfile
+import threading
+import time
 import uuid
 from datetime import timedelta
 from pathlib import Path
 
-_tmp = tempfile.mkdtemp()
-os.environ["SP_DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+from sqlalchemy import create_engine, make_url, text
+
+_test_url = os.environ.get("SP_TEST_DATABASE_URL")
+if _test_url:
+    # Wipes everything in it, so it only works on a database named something_test.
+    # Never the real one
+    if not (make_url(_test_url).database or "").endswith("_test"):
+        raise SystemExit("SP_TEST_DATABASE_URL has to be a database whose name ends in _test")
+    with create_engine(_test_url).begin() as _c:
+        _c.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+    os.environ["SP_DATABASE_URL"] = _test_url
+else:
+    os.environ["SP_DATABASE_URL"] = f"sqlite:///{tempfile.mkdtemp()}/test.db"
 
 import pytest                                   # noqa: E402
 from fastapi.testclient import TestClient       # noqa: E402
 
+import jobs                                     # noqa: E402
 import security                                 # noqa: E402
 import server                                   # noqa: E402
+from parsers import ModelUnavailable, progress  # noqa: E402
 from db import LoginSession, SessionLocal, now  # noqa: E402
 
 PASSWORD = "correct horse battery 42"
@@ -447,3 +469,81 @@ def test_import_from_browser():
     wo = desk.get("/api/work-orders").json()[0]
     assert wo["num"] == "WO-0001" and wo["source"] == "import"
     assert desk.get("/api/invoices").json()[0]["workOrderId"] == wo["id"]
+
+
+# ---------- Reading PDFs in the background ----------
+
+FIXTURE = Path(__file__).parent / "fixtures" / "header_rows.pdf"
+
+
+def upload(b, data, name="wo.pdf"):
+    return b.c.post("/api/parse-work-order", files={"file": (name, data, "application/pdf")},
+                    headers={"X-CSRF-Token": b.csrf})
+
+
+def wait_for(b, job_id, seconds=60):
+    end = time.time() + seconds
+    while time.time() < end:
+        r = b.get(f"/api/parse-work-order/{job_id}").json()
+        if r["status"] in ("done", "failed"):
+            return r
+        time.sleep(0.2)
+    raise AssertionError("the job never finished")
+
+
+def test_pdf_gets_read_in_the_background():
+    desk = new_org()
+    r = upload(desk, FIXTURE.read_bytes())
+    assert r.status_code == 202
+    job_id = r.json()["jobId"]
+    job = wait_for(desk, job_id)
+    assert job["status"] == "done" and job["result"]["workOrder"]["customer"]
+    # Only the person who uploaded it can see it. Not another service desk person, not another org
+    assert add_member(desk, role="service_desk").get(f"/api/parse-work-order/{job_id}").status_code == 404
+    assert new_org().get(f"/api/parse-work-order/{job_id}").status_code == 404
+    assert desk.get("/api/parse-work-order/made-up-id").status_code == 404
+
+
+def test_broken_pdf_fails_cleanly():
+    desk = new_org()
+    assert upload(desk, b"not a pdf at all").status_code == 400
+    job = wait_for(desk, upload(desk, b"%PDF-1.4 NOTWO broken").json()["jobId"])
+    assert job["status"] == "failed" and job["code"] == 422 and job["error"]
+
+
+def test_model_down_keeps_details_out_of_the_browser(monkeypatch):
+    def down(path):
+        raise ModelUnavailable("Couldn't reach Ollama at http://127.0.0.1:11434 ([Errno 111] Connection refused)")
+    monkeypatch.setattr(jobs, "parse_work_order", down)
+    desk = new_org()
+    job = wait_for(desk, upload(desk, FIXTURE.read_bytes()).json()["jobId"])
+    assert job["status"] == "failed" and job["code"] == 503
+    assert "11434" not in job["error"] and "Errno" not in job["error"] and "by hand" in job["error"]
+
+
+def test_too_many_waiting(monkeypatch):
+    monkeypatch.setattr(jobs, "MAX_PER_USER", 0)
+    desk = new_org()
+    assert upload(desk, FIXTURE.read_bytes()).status_code == 429
+
+
+def test_place_in_line(monkeypatch):
+    """Three PDFs at once with two readers: the first two get read, and the second waits
+    for the first to finish with the AI. The third waits for a reader."""
+    gate = threading.Event()
+
+    def slow(path):
+        progress.note("waiting_for_ai")
+        gate.wait(10)
+        return {"workOrder": {}, "warnings": [], "method": "model", "source": "text"}
+    monkeypatch.setattr(jobs, "parse_work_order", slow)
+    desk = new_org()
+    ids = [upload(desk, b"%PDF-1.4 x").json()["jobId"] for _ in range(3)]
+    time.sleep(0.5)
+    first, second, third = (desk.get(f"/api/parse-work-order/{i}").json() for i in ids)
+    gate.set()
+    assert first["status"] == second["status"] == "waiting_for_ai"
+    assert first["aiAhead"] == 0 and second["aiAhead"] == 1
+    assert third["status"] == "waiting" and third["ahead"] == 2
+    for i in ids:
+        assert wait_for(desk, i)["status"] == "done"

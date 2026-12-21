@@ -1,0 +1,25 @@
+# The ServicePilot service on the Linux box. setup-box.sh copies it to /etc/systemd/system/.
+# Settings and the database password come from /etc/servicepilot.env (only root can read it).
+
+[Unit]
+Description=ServicePilot
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=marshallrust
+WorkingDirectory=/home/marshallrust/servicepilot/backend
+EnvironmentFile=/etc/servicepilot.env
+# Refuse to start without SP_DATABASE_URL, instead of quietly making an empty SQLite database
+Environment=SP_REQUIRE_DATABASE_URL=1
+ExecStart=/home/marshallrust/servicepilot/backend/.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000
+# If Postgres isn't up yet after a reboot the server exits, and this tries again in 5 seconds
+Restart=on-failure
+RestartSec=5
+# A little lockdown: can't gain new privileges, its /tmp is private, and /usr, /boot and /etc are read only to it
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+# Backs up the database every night. Persistent=true means if the box was off at 3am,
+# it runs as soon as it's back on.  Check it with:  systemctl list-timers servicepilot-backup
+
+[Unit]
+Description=Back up ServicePilot's database every night
+
+[Timer]
+OnCalendar=*-*-* 03:17
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

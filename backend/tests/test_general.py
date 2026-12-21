@@ -12,12 +12,13 @@ real model does, run tests/try_model.py on the server.
 import json
 import re
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
-from parsers import NotAWorkOrder, ModelUnavailable, parse_work_order
+from parsers import NotAWorkOrder, ModelUnavailable, parse_work_order, progress
 from parsers.general import keywords, model
 from parsers.page import load
 
@@ -60,10 +61,15 @@ class FakeOllama:
     def __init__(self, answer=None, status=200):
         outer = self
         self.answer, self.status, self.requests = answer, status, []
+        self.delay, self.active, self.most_at_once = 0, 0, 0
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 outer.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                outer.active += 1
+                outer.most_at_once = max(outer.most_at_once, outer.active)
+                time.sleep(outer.delay)
+                outer.active -= 1
                 body = json.dumps({"message": {"content": json.dumps(outer.answer)}} if outer.status == 200
                                   else {"error": f"model '{model.MODEL}' not found"}).encode()
                 self.send_response(outer.status)
@@ -73,7 +79,7 @@ class FakeOllama:
             def log_message(self, *a):
                 pass
 
-        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)   # can take requests at the same time, like Ollama
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
@@ -169,3 +175,23 @@ def test_xss_in_pdf_text_comes_back_as_plain_text(ollama, tmp_path):
     result = parse_work_order(pdf)
     text = json.dumps(result)
     assert "<script>" in text or "script" in text      # kept as text, not stripped or run
+
+
+def test_model_takes_turns(ollama):
+    """Three PDFs that need the model at the same moment go to Ollama one after another,
+    and each one says when it's waiting and when it gets its turn (for the browser)."""
+    fake = ollama(EMAIL_ANSWER)
+    fake.delay = 0.3
+    stages = []
+
+    def read():
+        progress.set_callback(stages.append)
+        model.ask("Tenant: Maria Feld", "text")
+        progress.set_callback(None)
+    threads = [threading.Thread(target=read) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(fake.requests) == 3 and fake.most_at_once == 1
+    assert stages.count("waiting_for_ai") == 3 and stages.count("ai") == 3

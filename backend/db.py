@@ -2,11 +2,20 @@
 The database. Everything that used to live in each browser's localStorage lives here now,
 split up by organization so one company never sees another's work orders.
 
-It's SQLite by default, one file at backend/data/servicepilot.db, which is plenty for a
-handful of people. To move to Postgres later, set SP_DATABASE_URL to something like
-postgresql+psycopg://user:pass@localhost/servicepilot and pip install psycopg. Nothing
-else changes, because every query goes through SQLAlchemy. That's also what keeps out
-SQL injection: values always get sent separately from the SQL, never pasted into it.
+It runs on Postgres. SP_DATABASE_URL says where, like
+    postgresql+psycopg://servicepilot:PASSWORD@127.0.0.1:5433/servicepilot
+On the Linux box that's in /etc/servicepilot.env, and on the Mac it's in backend/.env
+(see deploy/ and the README). Without it, it falls back to a SQLite file at
+backend/data/servicepilot.db, which is what the tests use because it's quick.
+
+Every query goes through SQLAlchemy, which is also what keeps out SQL injection: values
+always get sent separately from the SQL, never pasted into it.
+
+The tables get created and changed by migrations in migrations/versions, not by this file.
+After changing a table in here, make a migration for it:
+    cd backend
+    alembic revision --autogenerate -m "what changed"
+then read what it wrote before committing it. The server runs any new ones when it starts.
 
 Tables:
     organizations      one per company using the app (like a Jira site)
@@ -18,6 +27,7 @@ Tables:
     work_order_seen    who has opened what, so the unseen dot is per person
     invoices           invoices, with the line items kept as JSON
 """
+import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +36,17 @@ from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Integer, String, T
                         create_engine, event)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
+log = logging.getLogger("servicepilot.db")
+
 DATA_DIR = Path(__file__).parent / "data"
+MIGRATIONS = Path(__file__).parent / "migrations"
+BASELINE = "0001"           # the first migration, which matches what create_all used to make
+
+# On the Linux box the service file sets SP_REQUIRE_DATABASE_URL=1. If /etc/servicepilot.env
+# ever goes missing, the server refuses to start instead of quietly making a new empty
+# SQLite database and looking like all the work orders vanished
+if os.environ.get("SP_REQUIRE_DATABASE_URL") == "1" and not os.environ.get("SP_DATABASE_URL"):
+    raise RuntimeError("SP_DATABASE_URL isn't set. Check /etc/servicepilot.env")
 DATABASE_URL = os.environ.get("SP_DATABASE_URL") or f"sqlite:///{DATA_DIR / 'servicepilot.db'}"
 
 ROLES = ("service_desk", "contractor")
@@ -147,15 +167,39 @@ def make_engine(url=DATABASE_URL):
             cur.execute("PRAGMA journal_mode=WAL")    # lets reads happen while something's writing
             cur.close()
         return engine
-    return create_engine(url, pool_pre_ping=True)
+    # pool_pre_ping checks a connection still works before using it, so restarting the
+    # Postgres container doesn't leave the app holding dead connections
+    return create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
 
 
 engine = make_engine()
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
-def init_db(eng=None):
-    Base.metadata.create_all(eng or engine)
+def describe(eng=None):
+    """Where the database is, without the password, for the startup log."""
+    return (eng or engine).url.render_as_string(hide_password=True)
+
+
+def migrate(eng=None):
+    """Brings the database up to date by running any migrations it hasn't had yet.
+    The server calls this every time it starts, so deploying a change that adds a column
+    is just git pull and restart."""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+
+    eng = eng or engine
+    cfg = Config(str(Path(__file__).parent / "alembic.ini"))
+    cfg.set_main_option("script_location", str(MIGRATIONS))
+    with eng.begin() as conn:
+        cfg.attributes["connection"] = conn
+        tables = set(inspect(conn).get_table_names())
+        if "users" in tables and "alembic_version" not in tables:
+            # Made by the old create_all before there were migrations. It's the same as the
+            # first migration, so mark it as already having that one
+            command.stamp(cfg, BASELINE)
+        command.upgrade(cfg, "head")
 
 
 def get_db():

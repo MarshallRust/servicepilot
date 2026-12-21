@@ -17,6 +17,9 @@ python-multipart
 # Accounts and the database
 sqlalchemy>=2.0
 argon2-cffi>=23.1
+# Postgres, and migrations for changing tables later
+psycopg[binary]>=3.2
+alembic>=1.13
 
 # Tests
 pytest

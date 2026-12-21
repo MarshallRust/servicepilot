@@ -9,9 +9,11 @@ Then open http://localhost:8000 and create your organization.
 for trying the API by hand. It's off normally so the API isn't advertised to anyone.
 """
 import logging
-import tempfile
-import time
 from pathlib import Path
+
+import envfile
+
+envfile.load()        # backend/.env on the Mac. Has to happen before db.py reads SP_DATABASE_URL
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -19,9 +21,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import jobs
 from api import routers
-from db import init_db
-from parsers import ModelUnavailable, parse_work_order
+from db import describe, migrate
 from security import DEBUG, log, security_middleware, service_desk, uploads_by_user
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -32,7 +34,8 @@ MAX_JSON = 2 * 1024 * 1024      # 2 MB is way more than any work order or invoic
 
 app = FastAPI(title="ServicePilot", docs_url="/docs" if DEBUG else None, redoc_url=None,
               openapi_url="/openapi.json" if DEBUG else None)
-init_db()
+log.info("database: %s", describe())
+migrate()             # runs any new migrations, so a deploy is just git pull and restart
 
 
 @app.middleware("http")
@@ -79,13 +82,11 @@ for r in routers:
     app.include_router(r)
 
 
-# This is a plain def, not async def, on purpose. Reading a PDF can take a while (OCR is a
-# couple seconds, the model can be a minute), and FastAPI runs plain defs on a separate
-# thread so the server doesn't freeze while it's working.
-@app.post("/api/parse-work-order")
+@app.post("/api/parse-work-order", status_code=202)
 def parse_upload(file: UploadFile, me=Depends(service_desk)):
-    """Takes a work order PDF from any company and gives back a work order to fill in the form with.
-    The answer is what parse_work_order gives back: workOrder, warnings, method and source.
+    """Takes a work order PDF from any company and puts it in line to be read (jobs.py).
+    Gives back a job id right away. The browser asks GET /api/parse-work-order/{id} how it's
+    going, and gets the work order to fill the form with when it's done.
     Service desk only, since they're the ones who create work orders."""
     if not uploads_by_user.hit(me.id):
         raise HTTPException(429, "That's a lot of PDFs. Wait a few minutes")
@@ -94,29 +95,22 @@ def parse_upload(file: UploadFile, me=Depends(service_desk)):
         raise HTTPException(413, "That PDF is too big (20 MB max)")
     if not data.startswith(b"%PDF"):
         raise HTTPException(400, "That file isn't a PDF")
+    name = (file.filename or "upload.pdf")[-120:]
+    try:
+        return {"jobId": jobs.submit(data, name, me.id, me.org_id)}
+    except jobs.Busy as e:
+        raise HTTPException(429, str(e))
 
-    # The parser wants a file on disk, so save it somewhere temporary and delete it after.
-    # Nothing gets kept since these have tenant info in them
-    started = time.time()
-    with tempfile.NamedTemporaryFile(suffix=".pdf") as tmp:
-        tmp.write(data)
-        tmp.flush()
-        try:
-            result = parse_work_order(tmp.name)
-        except ModelUnavailable as e:
-            log.warning("pdf needed the model but it's unavailable: %s", e)
-            raise HTTPException(503, f"{e}. Fill this one in by hand for now")
-        except ValueError as e:
-            # NotAWorkOrder, or a PDF that's broken
-            raise HTTPException(422, str(e))
-        except Exception:
-            log.exception("pdf reader crashed")
-            raise HTTPException(422, "Couldn't read that PDF. Fill this one in by hand")
 
-    # Shows up in journalctl on the Linux box. No tenant info, just how it went
-    log.info("parse-work-order: %s (%s) in %.1fs, %d warnings, org=%s",
-             result["method"], result["source"], time.time() - started, len(result["warnings"]), me.org_id)
-    return result
+@app.get("/api/parse-work-order/{job_id}")
+def parse_status(job_id: str, me=Depends(service_desk)):
+    """How a PDF's coming along: waiting, reading, waiting_for_ai, ai, done or failed.
+    Only the person who uploaded it can see it. Anyone else gets the same 404 as a job that
+    doesn't exist (or that got lost when the server restarted)."""
+    job = jobs.get(job_id[:64], me.id)
+    if not job:
+        raise HTTPException(404, "That upload isn't there anymore. The server may have restarted, so upload it again")
+    return job
 
 
 @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])

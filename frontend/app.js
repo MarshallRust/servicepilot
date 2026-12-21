@@ -84,13 +84,22 @@
   }
 
   let toastTimer = null;
-  function toast(msg, kind) {
+  // action is an optional button: { label, action } where action is a data-action name
+  function toast(msg, kind, action) {
     const el = document.getElementById('toast');
     el.textContent = msg;
+    if (action) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'toast-btn';
+      b.dataset.action = action.action;
+      b.textContent = action.label;
+      el.appendChild(b);
+    }
     el.className = 'toast' + (kind === 'error' ? ' error' : '');
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, kind === 'error' ? 6000 : 3000);
+    toastTimer = setTimeout(() => { el.hidden = true; }, action ? 20000 : kind === 'error' ? 6000 : 3000);
   }
 
   // Disables a button while something's saving so a double tap doesn't send it twice
@@ -158,6 +167,7 @@
   }
 
   function clearState() {
+    pdfJob = null; readyUpload = null;
     me = null; org = null; csrfToken = '';
     workOrders = []; members = []; invoices = [];
     editingId = null; editingInvoiceId = null;
@@ -810,6 +820,8 @@
       document.getElementById('f-appointment').value = prefillAppointment || '';
       renderStatusRow('new');
       resetUpload();
+      if (pdfJob) setUploadBox('loading', 'Reading ' + pdfJob.name, 'Checking on it');
+      if (readyUpload) { applyUploadResult(readyUpload.result, readyUpload.name); readyUpload = null; }
     }
 
     // Contractors can look at every job but only change the status of their own (see work_orders.py)
@@ -946,21 +958,88 @@
     model: 'Read by the AI model',
   };
 
+  // The server reads PDFs in the background (backend/jobs.py). Uploading gets a job id back right
+  // away, then this asks how it's going every couple seconds. You can close the form and keep
+  // working. When it's done it fills the form in, or if the form's closed it pops up a message
+  // with a button to open it.
+  let pdfJob = null;        // { id, name } of the PDF being read
+  let readyUpload = null;   // { result, name } finished while the form was closed
+  const POLL_MS = 1500;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
   async function uploadPdf(file) {
     if (!file) return;
     resetUpload();
-    setUploadBox('loading', 'Reading ' + file.name + '...', 'Most take a few seconds. If it needs the AI reader it can take up to a minute');
+    readyUpload = null;
+    setUploadBox('loading', 'Sending ' + file.name + '...', '');
 
     const form = new FormData();
     form.append('file', file);
-    let body;
+    let res;
     try {
-      body = await api('POST', '/api/parse-work-order', form);
+      res = await api('POST', '/api/parse-work-order', form);
     } catch (e) {
       setUploadBox('error', "Couldn't read that PDF", e.message);
       return;
     }
+    pdfJob = { id: res.jobId, name: file.name };
+    showJobStatus({ status: 'waiting', ahead: 0 });
+    pollJob(res.jobId);
+  }
 
+  async function pollJob(id) {
+    while (pdfJob && pdfJob.id === id && me) {
+      let s;
+      try {
+        s = await api('GET', `/api/parse-work-order/${encodeURIComponent(id)}`);
+      } catch (e) {
+        if (e.status === 401) return;
+        if (e.status === 0) { await sleep(POLL_MS * 2); continue; }   // lost connection for a second, keep trying
+        jobFinished(id, { status: 'failed', error: e.message });
+        return;
+      }
+      if (s.status === 'done' || s.status === 'failed') { jobFinished(id, s); return; }
+      showJobStatus(s);
+      await sleep(POLL_MS);
+    }
+  }
+
+  function jobMessage(s) {
+    if (s.status === 'waiting') return s.ahead ? `Waiting behind ${s.ahead} other PDF${s.ahead === 1 ? '' : 's'}` : 'Starting';
+    if (s.status === 'waiting_for_ai') return s.aiAhead ? `It needs the AI reader, which is busy with ${s.aiAhead} other PDF${s.aiAhead === 1 ? '' : 's'}` : 'It needs the AI reader';
+    if (s.status === 'ai') return 'The AI reader has it. That can take up to a minute';
+    return 'Reading it now';
+  }
+
+  // True when the New Work Order form is open, which is the only place the upload box shows
+  function uploadFormOpen() {
+    return isDesk() && editingId === null && document.getElementById('panel').classList.contains('open');
+  }
+
+  function showJobStatus(s) {
+    if (pdfJob && uploadFormOpen()) {
+      setUploadBox('loading', 'Reading ' + pdfJob.name, jobMessage(s) + '. You can close this and keep working');
+    }
+  }
+
+  function jobFinished(id, s) {
+    if (!pdfJob || pdfJob.id !== id) return;
+    const name = pdfJob.name;
+    pdfJob = null;
+    if (s.status === 'done') {
+      if (uploadFormOpen()) applyUploadResult(s.result, name);
+      else {
+        readyUpload = { result: s.result, name };
+        toast(`Finished reading ${name}`, '', { label: 'Open it', action: 'open-ready-upload' });
+      }
+    } else if (uploadFormOpen()) {
+      setUploadBox('error', "Couldn't read " + name, s.error || 'Something went wrong');
+    } else {
+      toast(`Couldn't read ${name}: ${s.error || 'something went wrong'}`, 'error');
+    }
+  }
+
+  function applyUploadResult(body, name) {
     const w = body.workOrder;
     uploaded = { num: w.num, method: body.method };
     document.getElementById('panelLabel').textContent = w.num || nextTicketNum();
@@ -973,7 +1052,7 @@
     document.getElementById('f-customer').style.borderColor = '';
 
     const how = READ_BY[body.method] || 'Read';
-    setUploadBox('done', 'Filled in from ' + file.name, how + (body.source === 'ocr' ? ', from a scan' : '') + '. Check it over, then hit Save');
+    setUploadBox('done', 'Filled in from ' + name, how + (body.source === 'ocr' ? ', from a scan' : '') + '. Check it over, then hit Save');
 
     const notes = [...body.warnings];
     if (w.num && workOrders.some(x => x.num === w.num && (x.company || '') === (w.company || ''))) {
@@ -1648,6 +1727,7 @@
     'dismiss-import': () => { importDismissed = true; updateImportBanner(); },
     'pick-import-file': () => document.getElementById('importFile').click(),
     'download-local': downloadLocal,
+    'open-ready-upload': () => { document.getElementById('toast').hidden = true; openPanel(); },
   };
 
   document.addEventListener('click', e => {

@@ -16,15 +16,18 @@ Settings, all optional, read from environment variables:
 import json
 import os
 import re
+import threading
 import urllib.error
 import urllib.request
 
+from .. import progress
 from .keywords import PHONE, address
 
 MODEL = os.environ.get("SP_MODEL", "qwen3.5:4b")
 OLLAMA_URL = os.environ.get("SP_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 TIMEOUT = int(os.environ.get("SP_MODEL_TIMEOUT", "240"))
 MAX_CHARS = 8000      # about two pages of text. A work order is way under this
+_turn = threading.Lock()
 
 FIELDS = ["is_work_order", "work_order_number", "company", "tenant_name", "tenant_phone",
           "street_address", "unit", "city_state_zip", "description", "priority"]
@@ -81,18 +84,23 @@ def ask(text, source):
         "keep_alive": "15m",                  # stays loaded for 15 minutes after a PDF so the next one is quicker
     }).encode()
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=body, headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as res:
-            reply = json.load(res)
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode(errors="replace")
-        if e.code == 404 or "not found" in detail:
-            raise ModelUnavailable(f"The model {MODEL} isn't downloaded on the server (ollama pull {MODEL})")
-        raise ModelUnavailable(f"Ollama gave back an error: {detail[:200]}")
-    except (urllib.error.URLError, ConnectionError) as e:
-        raise ModelUnavailable(f"Couldn't reach Ollama at {OLLAMA_URL}, is it running? ({e})")
-    except TimeoutError:
-        raise ModelUnavailable(f"The model took longer than {TIMEOUT} seconds")
+    # Only one PDF at a time gets the model. The laptop's CPU can only really run it once
+    # anyway, and this way the browser can say "waiting behind 1 other PDF" (see jobs.py)
+    progress.note("waiting_for_ai")
+    with _turn:
+        progress.note("ai")
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as res:
+                reply = json.load(res)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")
+            if e.code == 404 or "not found" in detail:
+                raise ModelUnavailable(f"The model {MODEL} isn't downloaded on the server (ollama pull {MODEL})")
+            raise ModelUnavailable(f"Ollama gave back an error: {detail[:200]}")
+        except (urllib.error.URLError, ConnectionError) as e:
+            raise ModelUnavailable(f"Couldn't reach Ollama at {OLLAMA_URL}, is it running? ({e})")
+        except TimeoutError:
+            raise ModelUnavailable(f"The model took longer than {TIMEOUT} seconds")
     try:
         return json.loads(reply["message"]["content"])
     except (KeyError, ValueError):

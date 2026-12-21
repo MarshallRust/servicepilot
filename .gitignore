@@ -21,3 +21,5 @@ backend/images/
 
 # The database. Has everyone's work orders and accounts in it, so never commit it
 backend/data/
+# The Postgres password (deploy/compose.yaml makes the database with it)
+deploy/db_password.txt
