@@ -54,15 +54,34 @@ def words_match(got, want, need=0.8):
     return 2 * p * r / (p + r) >= need
 
 
+LEGAL = {"llc", "inc", "co", "corp", "ltd", "pllc", "lc"}
+
+
+def describes(got, want):
+    """For a description: most of the words in the answer key are there, and it didn't paste in
+    half the page with them. A fuller description than the key's counts as right."""
+    g, w = spaced(got).split(), spaced(want).split()
+    if not g or not w:
+        return not g and not w
+    common = sum(min(g.count(x), w.count(x)) for x in set(w))
+    return common / len(w) >= 0.6 and len(g) <= max(40, 3 * len(w) + 8)
+
+
 def same(field, got, want):
     if field == "is_work_order":
         return bool(got) == bool(want)
     if field in ("tenant_phone", "phone"):
         return re.sub(r"\D", "", str(got or ""))[-10:] == re.sub(r"\D", "", str(want or ""))[-10:]
-    if field in ("description", "address"):
+    if field == "description":
+        return describes(got, want)
+    if field == "address":
         return words_match(got, want)
     if field == "priority":
         return str(got or "").strip().lower() == str(want or "").strip().lower()
+    if field == "company":          # "Catalyst Property Management LLC" is the same company
+        return [x for x in spaced(got).split() if x not in LEGAL] == [x for x in spaced(want).split() if x not in LEGAL]
+    if field in ("customer", "tenant_name"):    # a middle initial or not, same person
+        return [x for x in spaced(got).split() if len(x) > 1] == [x for x in spaced(want).split() if len(x) > 1]
     return spaced(got) == spaced(want)
 
 
@@ -89,7 +108,8 @@ def mlx_asker(adapter, base=None):
         try:
             return json.loads(out[out.index("{"):out.rindex("}") + 1])
         except ValueError:
-            raise model.ModelUnavailable("The model sent back something that wasn't JSON")
+            said = " ".join(out.split())[:160]
+            raise model.ModelUnavailable(f"The model sent back something that wasn't JSON: {said!r}")
     return ask
 
 

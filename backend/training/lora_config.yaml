@@ -21,10 +21,14 @@ lora_parameters:
 # Only the JSON answer counts toward the loss, not the long prompt in front of it
 mask_prompt: true
 
-# About 2,700 examples, 4 at a time, so 1,200 steps is a bit under two passes through them.
-# The learning rate warms up for 50 steps and then tapers off
-batch_size: 4
-iters: 1200
+# One example at a time, with the changes from every 4 added up into one update. Same result as
+# 4 at a time, a lot less memory: Qwen scores all ~250,000 words in its vocabulary for every token,
+# and 4 examples at once ran the MacBook out of GPU memory on the first step.
+# iters counts examples here, so 4,800 is 1,200 updates, a bit under two passes through the
+# ~2,700 examples. The learning rate schedule counts updates: it warms up for 50, then tapers off
+batch_size: 1
+grad_accumulation_steps: 4
+iters: 4800
 learning_rate: 5.0e-5
 lr_schedule:
   name: cosine_decay
@@ -37,9 +41,9 @@ max_seq_length: 2048
 # Uses less memory for a little more time. Fine on any Apple Silicon Mac with 16 GB
 grad_checkpoint: true
 
-# Checks itself against valid.jsonl every 100 steps and saves a copy of the adapter each time,
-# so if it starts getting worse late you can use an earlier one
-steps_per_report: 10
-steps_per_eval: 100
-val_batches: 25
-save_every: 100
+# Checks itself against 100 examples from valid.jsonl every 400 steps (100 updates) and saves a
+# copy of the adapter each time, so if it starts getting worse late you can use an earlier one
+steps_per_report: 40
+steps_per_eval: 400
+val_batches: 100
+save_every: 400

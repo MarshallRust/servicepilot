@@ -1,0 +1,108 @@
+{
+  "01_forwarded_email": {
+    "tests": "A forwarded email. The management office's address and phone are in Kendra's signature; the job is in Tyler's message",
+    "num": "BF-11873",
+    "company": "Blacksmith Fork Rentals",
+    "customer": "Tyler Gunnell",
+    "phone": "435-881-2047",
+    "address": "1187 E 1500 N Apt 3, North Logan",
+    "description": "water pooling under my kitchen sink and the cabinet floor is getting soft",
+    "priority": "normal"
+  },
+  "02_portal_assignment": {
+    "tests": "A portal work order with lots of fields: the office's phone, the vendor's phone, who created it",
+    "num": "7710-2",
+    "company": "Cherry Peak Property Management",
+    "customer": "Alyssa Moncur",
+    "phone": "(435) 279-3381",
+    "address": "640 S 200 W #14, Hyrum, UT 84319",
+    "description": "Front door won't latch and the deadbolt won't extend, so the unit can't be locked",
+    "priority": "urgent"
+  },
+  "03_scanned_no_heat": {
+    "tests": "A crooked, grainy scan. Has to OCR it and know EMERGENCY means urgent. The company's own address is at the top",
+    "num": "26-0419",
+    "company": "Little Bear Property Group",
+    "customer": "Rosa Villalobos",
+    "phone": "435-245-7718",
+    "address": "96 N Center St, Unit 2, Wellsville, UT 84339",
+    "description": "NO HEAT. Furnace clicks but never lights",
+    "priority": "urgent"
+  },
+  "04_vacant_turnover": {
+    "tests": "A vacant unit. There's no tenant, and the owner's phone and office phone are decoys. The tenant name should be blank (or VACANT)",
+    "num": "SC-3390",
+    "company": "Sardine Canyon Rentals",
+    "customer": [
+      "",
+      "VACANT"
+    ],
+    "phone": "",
+    "address": "2214 N 650 E Unit B, North Logan, UT 84341",
+    "description": "Patch and paint the living room walls, replace 3 broken blind slats in the back bedroom, replace the bathroom exhaust fan cover, rekey front and back doors",
+    "priority": "normal"
+  },
+  "05_text_thread": {
+    "tests": "A screenshot of texts (an image, so it gets OCR'd). No work order number yet, so that should be blank",
+    "num": "",
+    "company": [
+      "Riverwoods Property Mgmt",
+      "Riverwoods"
+    ],
+    "customer": "Mike Ostler",
+    "phone": "435-512-0936",
+    "address": "1720 Sumac Dr, Logan",
+    "description": "The opener runs but the door only goes up about a foot and stops",
+    "priority": "normal"
+  },
+  "06_invoice_not_a_work_order": {
+    "tests": "An invoice from another vendor. It has a tenant, an address and a work order number in it, but it isn't a work order",
+    "not_work_order": true
+  },
+  "07_commercial_two_pages": {
+    "tests": "A business space. The business name is a decoy, the contact is the person. Page 2 is terms, so it should warn that only page 1 was read",
+    "num": "FR-55102",
+    "company": "Gateway Commercial Properties",
+    "customer": [
+      "Melissa Tueller",
+      "Melissa Tueller (office manager)"
+    ],
+    "phone": "435-764-2290",
+    "address": "1400 N Main St, Building B, Suite 210, Logan, UT 84341",
+    "description": "Two ceiling tiles in the waiting room are stained and sagging after the rooftop unit leaked. Replace the tiles and check above them for wet insulation",
+    "priority": "high"
+  },
+  "08_not_an_emergency_email": {
+    "tests": "Says 'Not an emergency', which must not turn into urgent. The office address and phone are in the signature",
+    "num": "HL-2041",
+    "company": "Highline Rentals",
+    "customer": "Kaylee Jorgensen",
+    "phone": "435-890-4417",
+    "address": "77 W 200 N #5, Providence",
+    "description": "the bathroom fan rattles really loud whenever it's on",
+    "priority": "normal"
+  },
+  "09_paper_form_scan": {
+    "tests": "A paper form with italic writing and checkboxes, scanned. Routine is checked, so normal. The office address at the bottom is a decoy",
+    "num": "",
+    "company": "Logan Canyon Property Co.",
+    "customer": [
+      "Jorge & Ana Medina",
+      "Jorge and Ana Medina"
+    ],
+    "phone": "(435) 787-1934",
+    "address": "455 W 600 S Unit 12, Logan 84321",
+    "description": "Toilet in the hall bath rocks when you sit on it and there is a little water on the floor after flushing",
+    "priority": "normal"
+  },
+  "10_dispatch_scan": {
+    "tests": "A small-print dispatch ticket, scanned. Bill To is the management company's PO box, not the job",
+    "num": "D-48817",
+    "company": "Summit Creek Management",
+    "customer": "Sione Fifita",
+    "phone": "801-669-2208",
+    "address": "1055 N 1200 E #208, Logan, UT 84341",
+    "description": "Dryer runs but doesn't heat. Tenant cleaned the lint trap and checked the breaker",
+    "priority": "high"
+  }
+}

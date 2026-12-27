@@ -15,8 +15,9 @@ venv/
 # Real work orders (client data) - keep local only
 *.pdf
 backend/pdfs/
-# Except the made-up ones the tests use. Nothing real in these
+# Except the made-up ones the tests and the model's test pack use. Nothing real in these
 !backend/tests/fixtures/*.pdf
+!backend/training/test_pack/*.pdf
 backend/images/
 
 # The database. Has everyone's work orders and accounts in it, so never commit it
@@ -39,3 +40,6 @@ backend/training/merged/
 backend/training/llama.cpp/
 backend/training/.venv*/
 backend/training/*.gguf
+
+# Copies of files the Claude app saves into the project
+Claude outputs/

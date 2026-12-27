@@ -31,9 +31,13 @@ Once: `brew install uv`. Then, in Terminal on the Mac itself:
 bash backend/training/train.sh
 ```
 
-The first run sets up its own Python and downloads `Qwen/Qwen3.5-0.8B` (about 1.6 GB). Before it trains, it shows how one example looks to the model and checks the format lines up with how Ollama asks it. Training takes somewhere around 30 to 90 minutes.
+To close the lid while it trains, use `bash backend/training/train.sh --lid-closed` and keep it plugged in. It asks for your Mac password once, keeps the Mac awake with the lid shut, and puts the normal sleep setting back when training ends, however it ends. If the Mac ever loses power in the middle, put it back yourself with `sudo pmset -a disablesleep 0`.
 
-Watch the `Val loss` lines every 100 steps. It should drop and then level off. If it climbs two checks in a row, it's starting to memorize the examples, and the copy saved at the lowest point is the better one. Every 100 steps a copy goes in `adapters/` (like `0000800_adapters.safetensors`).
+The first run sets up its own Python and downloads `Qwen/Qwen3.5-0.8B` (about 1.6 GB). That needs the internet. Training itself doesn't. Before it trains, it shows how one example looks to the model and checks the format lines up with how Ollama asks it. Training takes somewhere around 30 to 90 minutes.
+
+It goes one example at a time and adds up the changes from every 4 into one update, so the 4,800 steps are 1,200 updates. (Four at a time ran a 16 GB MacBook Pro out of GPU memory, because Qwen scores its whole 250,000-word vocabulary for every token.)
+
+Watch the `val` lines every 400 steps. The number should drop and then level off. If it climbs two checks in a row, it's starting to memorize the examples, and the copy saved at the lowest point is the better one. Every 400 steps a copy goes in `adapters/` (like `0002000_adapters.safetensors`).
 
 Settings are in `lora_config.yaml`.
 

@@ -3,7 +3,7 @@
 # after train.sh:
 #
 #     bash backend/training/export.sh                         # uses adapters/adapters.safetensors
-#     bash backend/training/export.sh adapters/0000800_adapters.safetensors   # an earlier save
+#     bash backend/training/export.sh adapters/0002000_adapters.safetensors   # an earlier save
 #
 # 1. merge_lora.py adds the adapter to the original Hugging Face weights. Not mlx_lm.fuse:
 #    that saves MLX's rearranged Qwen3.5 weights, and the GGUF made from them writes garbage
