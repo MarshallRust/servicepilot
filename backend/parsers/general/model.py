@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 
 from .. import progress
-from .keywords import PHONE, address
+from .keywords import PHONE, address, match_label
 
 MODEL = os.environ.get("SP_MODEL", "qwen3.5:0.8b")
 OLLAMA_URL = os.environ.get("SP_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -86,7 +86,10 @@ def ask(text, source):
         "format": SCHEMA,
         "stream": False,
         "think": False,                       # qwen3.5 "thinks" out loud by default, which is slow and not needed here
-        "options": {"temperature": 0, "num_ctx": 8192},
+        # No penalties for repeating words. Ollama's qwen3.5 settings come with presence_penalty 1.5,
+        # which is meant for chatting and pushes the model away from copying the page word for word.
+        # Copying word for word is the whole job here, and it's how the model was trained and scored
+        "options": {"temperature": 0, "num_ctx": 8192, "presence_penalty": 0, "repeat_penalty": 1},
         "keep_alive": "15m",                  # stays loaded for 15 minutes after a PDF so the next one is quicker
     }).encode()
     req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=body, headers={"Content-Type": "application/json"})
@@ -113,6 +116,17 @@ def ask(text, source):
         raise ModelUnavailable("The model sent back something that wasn't the JSON it was asked for")
 
 
+def _trim_label(value, text):
+    """Small models sometimes copy one word too many: "4471 Date" from "Work Order #: 4471   Date: 11/18".
+    If the end of the value is a label with a colon after it on the page, it isn't part of the value."""
+    words = value.split()
+    for k in range(1, len(words)):
+        tail = words[k:]
+        if re.search(r"\s+".join(map(re.escape, tail)) + r"\s*:", text) and match_label(" ".join(tail) + ":"):
+            return " ".join(words[:k])
+    return value
+
+
 def extract(text, source):
     """Asks the model and checks its answer against the text.
     Gives back (fields, is_work_order, warnings). fields has the same keys as the keyword reader's."""
@@ -127,7 +141,8 @@ def extract(text, source):
             return ""
         return value
 
-    phone = str(raw.get("tenant_phone") or "").strip()
+    # One line, even if it wrapped on the page: "435-555-\n0182" -> "435-555-0182"
+    phone = re.sub(r"\s*-\s*", "-", " ".join(str(raw.get("tenant_phone") or "").split()))
     if phone and re.sub(r"\D", "", phone)[-10:] not in {d[-10:] for d in digits}:
         warnings.append(f"The AI came up with a phone number that isn't in the PDF ({phone}), so I left it out")
         phone = ""
@@ -138,9 +153,9 @@ def extract(text, source):
         warnings.append("The AI reworded the description instead of copying it, so compare it to the PDF")
 
     fields = {
-        "num": checked("work_order_number", "work order number"),
+        "num": _trim_label(checked("work_order_number", "work order number"), text),
         "company": checked("company", "company name"),
-        "customer": checked("tenant_name", "tenant name"),
+        "customer": _trim_label(checked("tenant_name", "tenant name"), text),
         "phone": phone,
         "address": address(checked("street_address", "street address"), checked("unit", "unit"), "",
                            checked("city_state_zip", "city/state/zip")),

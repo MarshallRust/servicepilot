@@ -25,9 +25,17 @@ grep -v -E '^\s*$' "$DIR/Modelfile" | grep -E '^[A-Z]+ ' | cut -c1-100
 ollama create "$NAME" -f "$DIR/Modelfile"
 
 echo
-echo "Quick check, it should answer with JSON:"
-curl -s http://127.0.0.1:11434/api/chat -d "{\"model\": \"$NAME\", \"stream\": false, \"think\": false, \"format\": \"json\",
-  \"messages\": [{\"role\": \"user\", \"content\": \"Work order text:\\n<<<\\nWO 5521. Tenant Jo Park 435-555-0101, 12 Elm St, Logan UT. Toilet leaks.\\n>>>\"}]}" \
-  | python3 -c "import json, sys; print(json.load(sys.stdin)['message']['content'])"
+echo "Quick check. It asks the same way the website does, with a short made-up work order:"
+cd "$(dirname "$0")/.."
+SP_MODEL="$NAME" .venv/bin/python - <<'PY'
+from parsers.general import model
+text = ("Hilltop Property Group\nWork Order # 5521\nTenant: Jo Park    Phone: 435-555-0101\n"
+        "Address: 12 Elm St, Logan, UT 84321\nDescription: Toilet in the main bathroom leaks at the base.\nPriority: Normal")
+fields, is_wo, warnings = model.extract(text, "pdf")
+for k, v in fields.items():
+    print(f"  {k:12} {v}")
+print("  looks right" if is_wo and fields["num"] == "5521" and fields["customer"] == "Jo Park"
+      else f"  SOMETHING'S OFF (work order: {is_wo}, warnings: {warnings})")
+PY
 echo
 echo "Installed as $NAME. Next, score it against the base model (README.md, step 4)."

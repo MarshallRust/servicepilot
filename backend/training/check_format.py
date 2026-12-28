@@ -27,8 +27,11 @@ def lines_up(tok, msgs):
 
 
 def main():
-    tok = AutoTokenizer.from_pretrained(yaml.safe_load(open(HERE / "lora_config.yaml"))["model"])
-    msgs = json.loads(open(HERE / "data" / "train.jsonl").readline())["messages"]
+    # python check_format.py [config]. Reads the model and the data folder from the config
+    config = yaml.safe_load(open(HERE / (sys.argv[1] if len(sys.argv) > 1 else "lora_config.yaml")))
+    data = HERE / config["data"]
+    tok = AutoTokenizer.from_pretrained(config["model"])
+    msgs = json.loads(open(data / "train.jsonl").readline())["messages"]
     ok, trained, asked = lines_up(tok, msgs)
     if not ok:
         fixed = msgs[:-1] + [{"role": "assistant", "content": EMPTY_THINK + msgs[-1]["content"].removeprefix(EMPTY_THINK)}]
@@ -39,7 +42,7 @@ def main():
             print("\nHow it gets asked ends with:\n..." + asked[-200:])
             sys.exit(1)
         for split in ("train", "valid", "test"):
-            path = HERE / "data" / f"{split}.jsonl"
+            path = data / f"{split}.jsonl"
             rows = [json.loads(line) for line in open(path)]
             for r in rows:
                 r["messages"][-1]["content"] = EMPTY_THINK + r["messages"][-1]["content"].removeprefix(EMPTY_THINK)

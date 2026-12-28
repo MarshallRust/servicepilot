@@ -11,7 +11,7 @@ from reportlab.lib.pagesizes import letter, landscape
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
-from .fake import PROPERTY_NAMES, STATUSES, VENDOR_NOTES, VENDORS, Fake
+from .fake import PROPERTY_NAMES, STATUSES, VENDOR_NOTES, VENDORS, Fake, first_person, long_issue
 
 LABELS = {
     "num": ["Work Order #", "Work Order No.", "WO #", "W.O. #", "Work Order Number", "Order #", "Ticket #",
@@ -48,7 +48,7 @@ def record(f: Fake, kind="work_order"):
                   f"{city}, {state_name} {zip_code}"])
     company = f.company()
     tenant = f.person()
-    category, desc = f.issue()
+    category, desc = long_issue(f) if f.chance(0.25) else f.issue()
     prio_target, prio_shown = f.priority()
     office_phone, tenant_phone = f.phone(st), f.phone(st)
     caps = f.chance(0.08)                        # some systems print every value in capitals
@@ -620,14 +620,7 @@ def plain_email(d, rec):
     d.text(d.m, d.y, f"{f.pick(['Hi', 'Hey', 'Hello', 'Good morning'])} {rec['vendor'].split()[0]},")
     d.y -= d.fs * 2
 
-    where = ""
-    if v["street"]:
-        where = v["street"]
-        if v["unit"]:         # written right after the street, so it's part of the street address
-            where += f" {rec['unit_inline']}"
-            rec["truth"]["street_address"], rec["truth"]["unit"] = where, ""
-        if v["csz"]:
-            where += f" in {v['csz']}" if f.chance(0.5) else f", {v['csz']}"
+    where = _prose_where(f, rec)
     s = []
     s.append(f.pick([f"Can you get out to {where} this week?", f"We have a repair at {where}.",
                      f"Could you swing by {where} when you get a chance?", f"Need you at {where}."]) if where else
@@ -712,6 +705,412 @@ def text_note(d, rec):
     if rec["notes"] and f.chance(0.5):
         bits.append(rec["notes"])
     d.y = d.wrap(d.m, d.y, d.W - 2 * d.m, " ".join(bits), leading=d.fs * 1.5)
+
+
+# ---------- round 2: the gaps the first trained model showed ----------
+
+def _plain_name(n):
+    """People write their own name First Last in an email, not Last, First."""
+    if "," in n:
+        last, first = n.split(", ", 1)
+        return f"{first} {last}"
+    return n
+
+
+def _prose_where(f, rec):
+    """The address the way someone types it in a sentence. A unit right after the street is part of
+    the street address, and about half the time it's just the city ("in North Logan")."""
+    v, t = rec["v"], rec["truth"]
+    if not v["street"]:
+        return ""
+    where = v["street"]
+    if v["unit"]:
+        where = f"{where} {rec['unit_inline']}"
+        t["street_address"], t["unit"] = where, ""
+    city = v["csz"]
+    if city and f.chance(0.45):
+        city = rec["city"]
+        t["city_state_zip"] = city
+    if city:
+        where += f.pick([f" in {city}", f", {city}", f" over in {city}"])
+    return where
+
+
+def _priority_sentence(f, rec):
+    """What a person writes about priority, or None. Remembers what got written."""
+    v = rec["v"]
+    if v["priority"] is not None:
+        said = {"urgent": f.pick(["This is an emergency, please go today.", "It's urgent.", f"Priority: {v['priority']}."]),
+                "high": f.pick(["High priority please.", f"Priority: {v['priority']}."]),
+                "normal": f.pick([f"Priority is {v['priority'].lower()}.", f"Priority: {v['priority']}."]),
+                "low": f.pick(["Low priority, whenever you have time.", f"Priority: {v['priority']}."])}[rec["prio_target"]]
+        rec["prio_printed"] = said.rstrip(".")
+        return said
+    if f.chance(0.3):          # says what it isn't, which isn't a priority
+        return f.pick(["Not an emergency.", "Not urgent.", "It's not an emergency but they'd like it fixed soon."])
+    return None
+
+
+def _signature(d, rec):
+    f = d.f
+    lines = [_plain_name(rec["pm"])]
+    if f.chance(0.6):
+        lines.append(f.pick(["Property Manager", "Maintenance Coordinator", "Leasing & Maintenance", "Office Manager"]))
+    if rec["v"]["company"]:
+        lines.append(rec["company"])
+    if f.chance(0.7):
+        lines.append(rec["office"])            # the office, which is never where the job is
+    lines.append(f.pick(["Office ", "", "P: ", "Main: "]) + rec["office_phone"])
+    for line in lines:
+        d.text(d.m, d.y, line)
+        d.y -= d.fs * 1.4
+
+
+def _email_head(d, rec, frm, to, subject, x=None):
+    for lab, val in (("From", frm), ("Sent", f"{rec['date']} {rec['time']}"), ("To", to), ("Subject", subject)):
+        d.text(x or d.m, d.y, f"{lab}: {val}")
+        d.y -= d.fs * 1.4
+
+
+def forwarded_email(d, rec):
+    """A property manager forwarding the tenant's own email. The tenant is the original sender."""
+    f, v, t = d.f, rec["v"], rec["truth"]
+    rec["company_style"] = "email"
+    d.fs = f.pick([10, 10.5, 11])
+    tenant = _plain_name(rec["tenant_full"])
+    v["tenant"], t["tenant_name"] = tenant, tenant
+    subject, said = first_person(f)
+    v["desc"], t["description"] = said, said
+    where = _prose_where(f, rec)
+    pm = _plain_name(rec["pm"])
+    num = v["num"]
+    num_in_subject = bool(num) and f.chance(0.3)
+    vendor_mail = f"office@{rec['vendor'].lower().replace(' ', '').replace('.', '').replace('&', '')[:14]}.com"
+    _email_head(d, rec, f"{pm} <{f.pick(['maintenance', 'office', 'pm', 'workorders'])}@{rec['domain']}>",
+                f.pick([rec["vendor"], f"{rec['vendor']} <{vendor_mail}>"]),
+                f"{f.pick(['FW', 'Fwd', 'FWD', 'Fw'])}: {subject}" + (f" [{f.pick(['WO', 'Ticket', 'Ref'])} {num}]" if num_in_subject else ""))
+    d.y -= 10
+    note = [f.pick(["Can you get to this one this week?", "Can you take a look at this?", "Forwarding this from one of our tenants.",
+                    "See below, can you get out there?", "Another one for you.", "Tenant email below."])]
+    if num and not num_in_subject:
+        note.append(f.pick([f"Our work order # is {num}.", f"WO {num}.", f"Please put {num} on the invoice.", f"It's ticket {num} in our system."]))
+    p = _priority_sentence(f, rec)
+    if p:
+        note.append(p)
+    if rec["notes"] and f.chance(0.4):
+        note.append(rec["notes"])
+    d.y = d.wrap(d.m, d.y, d.W - 2 * d.m, f.pick(["", "Hi, ", f"{rec['vendor'].split()[0]}, "]) + " ".join(note)) - 8
+    _signature(d, rec)
+    d.y -= 14
+    style = f.r.random()
+    tmail = f.email(tenant)
+    if style < 0.35:
+        d.text(d.m, d.y, "-----Original Message-----"); d.y -= d.fs * 1.6
+        _email_head(d, rec, f"{tenant} <{tmail}>", f"maintenance@{rec['domain']}", subject)
+    elif style < 0.6:
+        d.text(d.m, d.y, "---------- Forwarded message ---------"); d.y -= d.fs * 1.6
+        _email_head(d, rec, f"{tenant} <{tmail}>", f"maintenance@{rec['domain']}", subject)
+    else:
+        d.text(d.m, d.y, f"On {rec['date']}, {tenant} <{tmail}> wrote:"); d.y -= d.fs * 1.6
+    d.y -= 6
+    top = d.y
+    x = d.m + (12 if style >= 0.6 else 0)
+    body = [f.pick(["Hi,", "Hello,", "Hi there,", ""])]
+    body.append(said)
+    if where:
+        body.append(f.pick([f"I'm at {where}.", f"The address is {where}.", f"This is at {where}.", f"I live at {where}."]))
+    if v["phone"]:
+        body.append(f.pick([f"My cell is {v['phone']}.", f"You can reach me at {v['phone']}.", f"Call or text {v['phone']}.",
+                            f"Best number is {v['phone']}."]))
+    d.y = d.wrap(x, d.y, d.W - 2 * d.m - 14, " ".join(b for b in body if b)) - 8
+    d.text(x, d.y, f.pick(["Thanks,", "Thank you,", "Thanks!"])); d.y -= d.fs * 1.4
+    d.text(x, d.y, f.pick([tenant.split()[0], tenant]))
+    if style >= 0.6:            # Gmail's grey bar beside a quoted email
+        d.c.setStrokeGray(0.6); d.c.setLineWidth(1.5)
+        d.c.line(d.m + 4, top + d.fs, d.m + 4, d.y - 4)
+        d.c.setStrokeGray(0)
+
+
+def subject_email(d, rec):
+    """The short version and the number in the subject, the full story in the body."""
+    f, v, t = d.f, rec["v"], rec["truth"]
+    rec["company_style"] = "email"
+    d.fs = f.pick([10, 10.5, 11])
+    short, said = first_person(f)
+    num = v["num"]
+    where = _prose_where(f, rec)
+    form = f.r.random()
+    if num and form < 0.4:
+        subj = f"{short} - {num}"
+    elif num and form < 0.65:
+        subj = f"{f.pick(['WO', 'Work Order', 'Ticket'])} {num}: {short}"
+    elif v["street"] and form < 0.85:
+        subj = f"{short} at {v['street']}"
+    else:
+        subj = short
+    num_in_body = bool(num) and (num not in subj or f.chance(0.4))
+    pm = _plain_name(rec["pm"])
+    _email_head(d, rec, f"{pm} <{f.pick(['maintenance', 'office', 'pm'])}@{rec['domain']}>", rec["vendor"], subj)
+    d.y -= 10
+    s = [f.pick([f"Hi {rec['vendor'].split()[0]},", "Hi,", "Hey,"])]
+    if f.chance(0.8):
+        lead = f.pick(["Tenant says ", "The tenant called and said ", "Resident reported that ", ""])
+        printed = said if not lead else said[0].lower() + said[1:]
+        s.append(lead + printed)
+        v["desc"], t["description"] = printed, printed
+    else:            # nothing in the body, the subject is all there is
+        s.append(f.pick(["Can you take care of this one?", "Can you get out there this week?", "Details are in the subject."]))
+        v["desc"], t["description"] = short, short
+    if where:
+        s.append(f.pick([f"It's at {where}.", f"Address is {where}.", f"Property is {where}."]))
+    if v["tenant"]:
+        s.append(f"The tenant is {v['tenant']}" + (f", {v['phone']}." if v["phone"] else "."))
+    if num_in_body:
+        s.append(f.pick([f"WO# {num}.", f"Reference {num} on the invoice.", f"Our number is {num}."]))
+    p = _priority_sentence(f, rec)
+    if p:
+        s.append(p)
+    d.y = d.wrap(d.m, d.y, d.W - 2 * d.m, " ".join(s)) - 12
+    d.text(d.m, d.y, "Thanks,"); d.y -= d.fs * 1.4
+    _signature(d, rec)
+
+
+def tight_inline(d, rec):
+    """Several label and value pairs to a line, packed close. Half the time with no colons, half
+    with ("Work Order #: 4471   Date: 11/18/2026"). The model has to know where a value stops and
+    the next label starts, and round 1 kept reading that one as "4471 Date"."""
+    f = d.f
+    _header(d, rec, title_right=f.chance(0.5))
+    colons = f.chance(0.5)
+    pairs = [(lab.rstrip(":") + (":" if colons else ""), val) for lab, val in _fields(rec) if val]
+    gap = " " * f.pick([2, 3, 4] if not colons else [2, 3, 3, 4, 5])
+    line, lines = "", []
+    for lab, val in pairs:
+        piece = f"{lab} {val}"
+        if line and d.width(line + gap + piece) > d.W - 2 * d.m:
+            lines.append(line)
+            line = piece
+        else:
+            line = f"{line}{gap}{piece}" if line else piece
+    lines.append(line)
+    for ln in lines:
+        d.text(d.m, d.y, ln)
+        d.y -= d.fs * 1.6
+    d.y -= 6
+    lab = rec["labels"]["desc"].rstrip(":") + (":" if colons else "")
+    d.y = d.wrap(d.m, d.y, d.W - 2 * d.m, f"{lab} {rec['v']['desc']}")
+    if rec["notes"]:
+        d.y -= 8
+        d.wrap(d.m, d.y, d.W - 2 * d.m, f"{f.pick(['Instructions', 'Notes', 'Vendor notes'])}{':' if colons else ''} {rec['notes']}")
+    _footer(d, rec)
+
+
+def contacts_table(d, rec):
+    """A crowded detail sheet: a grid of fields, a long description, and a contacts table where
+    only one row is the tenant to put on the work order."""
+    f, v, t, L = d.f, rec["v"], rec["truth"], rec["labels"]
+    d.fs = f.pick([8.5, 9, 9.5])
+    _, long_desc = long_issue(f) if f.chance(0.6) else (None, v["desc"])
+    v["desc"], t["description"] = long_desc, long_desc
+    _header(d, rec, title_right=True)
+    if v["num"]:
+        s = f"{L['num']} {v['num']}"
+        d.box(d.W - d.m - d.width(s, bold=True) - 12, d.H - d.m - 36, d.width(s, bold=True) + 12, d.fs * 1.9)
+        d.text(d.W - d.m - d.width(s, bold=True) - 6, d.H - d.m - 30, s, bold=True)
+        d.y = min(d.y, d.H - d.m - 52)      # the grid starts below the box, not under it
+    rows = []
+    if v["street"]:
+        rows.append((L["street"], v["street"]))
+    if v["unit"]:
+        rows.append((L["unit"], v["unit"]))
+    if v["csz"]:
+        rows.append((L["csz"], v["csz"]))
+    rows += [("Request Date", rec["date"]), (f.pick(["Request By", "Entered By", "Created By"]), _plain_name(rec["pm"]))]
+    if v["priority"]:
+        rows.append((L["priority"], v["priority"]))
+    rows += rec["extras"][:3]
+    cw, rh = (d.W - 2 * d.m) / 2, d.fs * 1.9
+    for i in range(0, len(rows), 2):
+        for j, (lab, val) in enumerate(rows[i:i + 2]):
+            x = d.m + j * cw
+            d.box(x, d.y - rh, cw * 0.38, rh, fill=0.86)
+            d.box(x + cw * 0.38, d.y - rh, cw * 0.62, rh)
+            d.text(x + 3, d.y - rh + d.fs * 0.6, lab, bold=True)
+            d.fit(x + cw * 0.38 + 3, d.y - rh + d.fs * 0.6, val, cw * 0.62 - 6)
+        d.y -= rh
+    d.y -= 12
+    d.text(d.m, d.y, L["desc"].rstrip(":"), bold=True)
+    d.y = d.wrap(d.m, d.y - d.fs * 1.5, d.W - 2 * d.m, long_desc) - 10
+    # the contacts table
+    people = []
+    if v["tenant"]:
+        co = f.chance(0.6)
+        people.append((v["tenant"], f.pick(["Primary", "Tenant - Primary", "Primary Tenant", "Resident (Primary)"]) if co
+                       else f.pick(["Tenant", "Resident", "Primary"]), v["phone"] or ""))
+        if co:
+            people.append((f.person(), f.pick(["Tenant", "Co-Tenant", "Secondary", "Occupant"]), f.phone(rec["st"])))
+    else:
+        t["tenant_name"], t["tenant_phone"] = "", ""
+    people.append((f.person(), "Owner", f.phone(rec["st"])))
+    if f.chance(0.5):
+        people.append((f.person(), "Emergency Contact", f.phone(rec["st"])))
+    f.r.shuffle(people)
+    d.text(d.m, d.y, f.pick(["Contacts", "CONTACTS", "Contact Information"]), bold=True)
+    d.y -= d.fs * 1.6
+    cols = [d.m, d.m + 160, d.m + 280, d.m + 380]
+    for c, head in zip(cols, ["Name", "Type", "Phone", "Email"]):
+        d.text(c, d.y, head, bold=True)
+    d.y -= d.fs * 1.4
+    for name, kind, phone in people:
+        for c, val in zip(cols, [name, kind, phone, f.email(name) if f.chance(0.6) else ""]):
+            d.text(c, d.y, val)
+        d.y -= d.fs * 1.4
+    if rec["notes"]:
+        d.y -= 8
+        d.text(d.m, d.y, "Vendor Instructions", bold=True)
+        d.wrap(d.m, d.y - d.fs * 1.4, d.W - 2 * d.m, rec["notes"])
+    _footer(d, rec)
+
+
+TURN_ITEMS = ["Patch and paint the living room walls", "Replace broken blind slats in the back bedroom", "Rekey front and back doors",
+              "Replace the bathroom exhaust fan cover", "Deep clean the carpets", "Replace burnt out bulbs throughout",
+              "Touch up paint in the hallway", "Replace the kitchen faucet aerator", "Fix the closet door that's off its track",
+              "Replace the cracked outlet cover in the kitchen", "Re-caulk the tub", "Replace the stove drip pans",
+              "Replace the smoke detector batteries", "Patch nail holes in all bedrooms", "Haul away the old couch left in the garage"]
+
+
+def vacant_turnover(d, rec):
+    """A make-ready for an empty unit. No tenant, so name and phone stay blank, whatever the
+    owner's or the office's details say."""
+    f, v, t, L = d.f, rec["v"], rec["truth"], rec["labels"]
+    v["tenant"], v["phone"] = None, None
+    t["tenant_name"], t["tenant_phone"] = "", ""
+    items = f.r.sample(TURN_ITEMS, f.r.randint(3, 6))
+    joined = "; ".join(items)
+    v["desc"], t["description"] = joined, joined
+    rec["title"] = f.pick(["MAKE READY", "Turn Order", "Unit Turnover", "Vacant Unit Work Order", "Make-Ready Order"])
+    _header(d, rec, title_right=f.chance(0.5))
+    rows = []
+    if v["num"]:
+        rows.append((L["num"], v["num"]))
+    if v["street"]:
+        addr = v["street"] + (f" {rec['unit_inline']}" if v["unit"] else "")
+        if v["unit"]:
+            t["street_address"], t["unit"] = addr, ""
+        rows.append((L["street"], addr + (f", {v['csz']}" if v["csz"] else "")))
+    rows += [(f.pick(["Resident", "Tenant", "Occupant"]), f.pick(["VACANT", "Vacant", "(vacant)", "None - vacant", f"Vacant since {rec['date']}"])),
+             ("Moved out", rec["date"]), ("Access", f.pick(["Lockbox on the hose bib", "Lockbox on the front door", "Key in the office"]) + f", code {f.r.randint(1000, 9999)}"),
+             ("Owner", f"{f.person()}  {f.phone(rec['st'])}")]
+    if v["priority"]:
+        rows.append((L["priority"], v["priority"]))
+    for lab, val in rows:
+        d.text(d.m, d.y, lab, bold=True)
+        d.text(d.m + 110, d.y, val)
+        d.y -= d.fs * 1.6
+    d.y -= 8
+    d.text(d.m, d.y, f.pick(["Scope of work", "Work to be done", "Make ready list", "Tasks"]), bold=True)
+    d.y -= d.fs * 1.5
+    for item in items:
+        d.text(d.m + 10, d.y, f"{f.pick(['- ', '* ', ''])}{item}")
+        d.y -= d.fs * 1.4
+    d.y -= 8
+    d.wrap(d.m, d.y, d.W - 2 * d.m, f"Questions: {_plain_name(rec['pm'])} in the office, {rec['office_phone']}.")
+    _footer(d, rec)
+
+
+def _font(size, bold=False):
+    from PIL import ImageFont
+    for path in (f"/usr/share/fonts/truetype/dejavu/DejaVuSans{'-Bold' if bold else ''}.ttf",
+                 "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"):
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def text_thread(d, rec):
+    """A screenshot of texts from the property manager. It's a picture, so it gets OCR'd."""
+    from PIL import Image, ImageDraw
+    f, v, t = d.f, rec["v"], rec["truth"]
+    rec["company_style"] = "note"
+    pm_first = _plain_name(rec["pm"]).split()[0]
+    msgs = []
+    if v["company"]:
+        msgs.append(("in", f.pick([f"Hey it's {pm_first} with {rec['company']}", f"Hi this is {pm_first} from {rec['company']}"])))
+    where = _prose_where(f, rec)
+    if f.chance(0.5):
+        _, said = first_person(f)
+        printed = said[0].lower() + said[1:]
+        line = f.pick([f"Tenant says {printed}", f"They said {printed}"])
+    else:
+        printed = v["desc"]
+        line = printed
+    v["desc"], t["description"] = printed, printed
+    if where:
+        msgs.append(("in", f.pick([f"Can you look at something at {where}?", f"Got one for you at {where}.", f"Need you at {where}."])))
+    msgs.append(("in", line))
+    if v["tenant"]:
+        msgs.append(("in", f.pick(["Tenant is ", "Resident is ", "Contact "]) + v["tenant"] + (f" {v['phone']}" if v["phone"] else "")))
+    if v["num"]:
+        msgs.append(("in", f.pick([f"WO {v['num']}", f"Ticket # {v['num']}", f"It's work order {v['num']}"])))
+    elif f.chance(0.4):
+        msgs.append(("in", "No WO number yet, I'll send it later"))
+    p = _priority_sentence(f, rec)
+    if p:
+        msgs.append(("in", p))
+    msgs.insert(f.r.randint(1, len(msgs)), ("out", f.pick(["Sure, I can go tomorrow", "On it", "Yep, I'll head over after lunch", "Ok"])))
+
+    font, small, bold = _font(30), _font(24), _font(32, True)
+    img = Image.new("RGB", (900, 2000), "white")
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([0, 0, 900, 150], fill=(246, 246, 246))
+    dr.text((450, 60), f"{pm_first}" + (f" ({rec['company'].split()[0]})" if f.chance(0.6) else ""), font=bold, fill="black", anchor="mm")
+    dr.text((450, 105), f"Text Message · {rec['time']}", font=small, fill=(120, 120, 120), anchor="mm")
+    y = 190
+    for who, text in msgs:
+        lines, cur = [], ""
+        for w in text.split():
+            tr = f"{cur} {w}".strip()
+            if cur and dr.textlength(tr, font=font) > 560:
+                lines.append(cur)
+                cur = w
+            else:
+                cur = tr
+        lines.append(cur)
+        h = 44 * len(lines) + 30
+        bw = max(dr.textlength(l, font=font) for l in lines) + 44
+        x0 = 40 if who == "in" else 860 - bw
+        dr.rounded_rectangle([x0, y, x0 + bw, y + h], radius=34, fill=(233, 233, 235) if who == "in" else (52, 120, 246))
+        for i, l in enumerate(lines):
+            dr.text((x0 + 22, y + 16 + 44 * i), l, font=font, fill="black" if who == "in" else "white")
+        y += h + 22
+    rec["_image"] = img.crop((0, 0, 900, min(2000, y + 60)))
+
+
+def completion_report(d, rec):
+    """The vendor's report after a job's done. Mentions a work order but isn't one."""
+    f = d.f
+    d.text(d.m, d.y, rec["vendor"], size=15, bold=True)
+    d.y -= 22
+    d.text(d.m, d.y, f.pick(["WORK COMPLETION REPORT", "Service Report", "Job Completion Summary"]), size=12, bold=True)
+    d.y -= 24
+    for lab, val in [("Work Order", f.wo_number()), ("Property", f"{rec['street_raw']}, {rec['city']}, {rec['st']} {rec['zip']}"),
+                     ("Tenant", _plain_name(rec["tenant_full"])), ("Date completed", rec["date"]),
+                     ("Technician", f.person()), ("Time in / out", f"{f.time()} / {f.time()}")]:
+        d.text(d.m, d.y, f"{lab}:", bold=True)
+        d.text(d.m + 110, d.y, val)
+        d.y -= 16
+    d.y -= 8
+    d.text(d.m, d.y, "Work performed:", bold=True)
+    d.y = d.wrap(d.m, d.y - 15, d.W - 2 * d.m, f.pick([
+        "Replaced the fill valve and flapper in the hall toilet. Tested several flushes, no more running.",
+        "Cleared the kitchen drain line with a 25 ft snake. Ran hot water for 10 minutes, draining normally.",
+        "Replaced the igniter on the furnace and cleaned the flame sensor. Heat is working.",
+        "Re-hung the sliding door and replaced both rollers. Door slides and locks properly now."])) - 10
+    d.text(d.m, d.y, f"Materials: ${f.r.randint(8, 120)}.{f.r.randint(10, 99)}   Labor: {f.r.randint(1, 3)} hrs")
+    d.y -= 30
+    d.text(d.m, d.y, "Tenant signature ____________________    Technician signature ____________________")
 
 
 # ---------- PDFs that aren't work orders ----------
@@ -822,12 +1221,15 @@ def rent_notice(d, rec):
 
 
 WORK_ORDER_LAYOUTS = {
-    "kv_two_column": (kv_two_column, 16), "grid_table": (grid_table, 12), "sectioned": (sectioned, 10),
-    "stacked_cards": (stacked_cards, 9), "inline_rows": (inline_rows, 8), "dispatch_dense": (dispatch_dense, 7),
-    "commercial": (commercial, 4), "spreadsheet_row": (spreadsheet_row, 6), "paper_form": (paper_form, 9),
-    "portal_email": (portal_email, 9), "plain_email": (plain_email, 12), "text_note": (text_note, 6),
+    "kv_two_column": (kv_two_column, 10), "grid_table": (grid_table, 8), "sectioned": (sectioned, 6),
+    "stacked_cards": (stacked_cards, 6), "inline_rows": (inline_rows, 7), "dispatch_dense": (dispatch_dense, 5),
+    "commercial": (commercial, 3), "spreadsheet_row": (spreadsheet_row, 4), "paper_form": (paper_form, 8),
+    "portal_email": (portal_email, 6), "plain_email": (plain_email, 8), "text_note": (text_note, 4),
+    # round 2, aimed at what the first trained model got wrong. About half of all work orders
+    "forwarded_email": (forwarded_email, 16), "subject_email": (subject_email, 14), "tight_inline": (tight_inline, 9),
+    "contacts_table": (contacts_table, 12), "vacant_turnover": (vacant_turnover, 5), "text_thread": (text_thread, 9),
 }
 BLANK_LAYOUTS = ["kv_two_column", "grid_table", "stacked_cards", "paper_form", "sectioned"]
 OTHER_LAYOUTS = {"lease": lease, "invoice": invoice, "rental_application": rental_application,
-                 "newsletter": newsletter, "rent_notice": rent_notice}
+                 "newsletter": newsletter, "rent_notice": rent_notice, "completion_report": completion_report}
 WIDE = {"spreadsheet_row"}

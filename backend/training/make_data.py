@@ -100,7 +100,7 @@ def phone_span(value, text):
     digits = re.sub(r"\D", "", value)[-10:]
     for m in PHONE.finditer(text):
         if re.sub(r"\D", "", m.group(0))[-10:] == digits:
-            return m.group(0)
+            return " ".join(m.group(0).split())     # a number that wrapped onto two lines is still one line
     return ""
 
 
@@ -162,6 +162,8 @@ def make_one(args):
             d = Doc(pdf, f, wide=layout in WIDE)
             draw(d, rec)
             d.save()
+            if rec.get("_image") is not None:     # a screenshot layout: the page is just the picture
+                rec.pop("_image").save(pdf, "PDF", resolution=150)
             if d.overflow:
                 continue
             scanned = f.chance(scan_share)

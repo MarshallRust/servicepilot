@@ -27,7 +27,7 @@ customer   tenant name 0 | tenant 0 | tenants 0 | resident name 0 | resident 0 |
 phone      tenant phone 0 | resident phone 0 | tenant cell 0 | mobile phone 0 | cell phone 0 | mobile 0 | cell 0 | contact phone 1 | client phone 1 | phone number 1 | phone and email 1 | phone/email 1 | phone 1 | telephone 1 | tel 2 | home phone 2 | work phone 3
 street     property address 0 | service address 0 | street address 0 | unit address 0 | rental address 0 | site address 0 | job address 0 | job site 1 | address 1 | location 1 | property location 1 | property 2
 unit       unit or suite 0 | unit number 0 | unit 0 | apartment number 0 | apartment 0 | apt 0 | suite 0 | ste 1 | space 2
-city       city 0
+city       city/state/zip 0 | city, state, zip 0 | city state zip 0 | city / state / zip 0 | city/st/zip 0 | city / st / zip 0 | city/zip 0 | city / zip 0 | city, state 0 | city/state 0 | city 0
 state      state 0
 zip        zip code 0 | zip 0 | postal code 0
 desc       description of problem 0 | description of repair 0 | description of work 0 | description of request 0 | description of issue 0 | problem description 0 | issue description 0 | work description 0 | repair description 0 | description 0 | work requested 0 | work to be done 0 | repair requested 0 | nature of request 0 | request details 0 | scope of work 1 | problem 1 | issue 1 | details 2
@@ -63,6 +63,8 @@ SEP = r"\s*[:\-–#]\s*"
 PHONE = re.compile(r"\(?\b\d{3}\)?[\s.\-]*\d{3}[\s.\-]*\d{4}\b")
 STREET = re.compile(r"\b\d{1,6}[A-Za-z]?\s+[A-Za-z0-9]")
 BLANK = re.compile(r"^[\s_.\-–]*$|_{3,}")
+# A check mark and the word it's next to: [X] Routine, (x) High, ☒ Low, ✓ Normal, X Emergency
+CHECKED = r"(?:\[\s*[xX✓✔]\s*\]|\(\s*[xX✓✔]\s*\)|[☒☑✓✔]|(?<![A-Za-z])[xX](?![A-Za-z]))\s*([A-Za-z]+)"
 PRIORITY_WORDS = {"emergency": "urgent", "urgent": "urgent", "asap": "urgent", "high": "high",
                   "medium": "normal", "med": "normal", "normal": "normal", "routine": "normal",
                   "standard": "normal", "regular": "normal", "low": "low"}
@@ -180,7 +182,10 @@ def _clean(field, value):
         return None
     if field == "unit":
         return value if len(value) <= 14 else None
-    if field in ("city", "state"):
+    if field == "city":
+        # Just the city, or the whole "Wellsville, UT 84339" when that's what's on its line
+        return value if re.fullmatch(r"[A-Za-z .'-]{2,30}(?:,?\s+[A-Za-z]{2,14}\.?)?(?:,?\s+\d{5}(?:-\d{4})?)?", value) else None
+    if field == "state":
         return value if re.fullmatch(r"[A-Za-z .'-]{2,30}", value) else None
     if field == "zip":
         m = re.search(r"\b\d{5}(?:-\d{4})?\b", value)
@@ -188,6 +193,10 @@ def _clean(field, value):
     if field == "desc":
         return value if len(value.split()) >= 3 else None
     if field == "priority":
+        # A checked box wins: "Emergency  [X] Routine" means routine, not both
+        marked = {PRIORITY_WORDS[w.lower()] for w in re.findall(CHECKED, value) if w.lower() in PRIORITY_WORDS}
+        if marked:
+            return marked.pop() if len(marked) == 1 else None
         found = {PRIORITY_WORDS[w] for w in re.findall(r"[a-z]+", value.lower()) if w in PRIORITY_WORDS}
         # A blank form lists every choice ("Emergency / Urgent / Routine"). That's not an answer
         return found.pop() if len(found) == 1 else None
@@ -251,6 +260,14 @@ def extract(page):
                     raw = _paragraph(rows, i, right["text"], right["x0"], seg["x0"])
                 else:
                     raw = _paragraph(rows, i, "", None, seg["x0"])
+            elif field == "priority" and (inline or right):
+                # the whole rest of the line, so a checkbox further along isn't missed
+                rest = [inline] if inline else []
+                for nxt in row["segments"][j + 1:]:
+                    if nxt["label"]:
+                        break
+                    rest.append(nxt["text"])
+                raw = "   ".join(rest)
             else:
                 below = _below(rows, i, seg) if not inline and not right else None
                 raw = inline or (right["text"] if right else "") or (below["text"] if below else "")

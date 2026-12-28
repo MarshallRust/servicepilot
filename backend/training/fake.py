@@ -27,7 +27,11 @@ Perez Peterson Phan Porter Price Ramirez Reed Reyes Richards Rivera Robinson Rod
 Sanchez Sandoval Schmidt Shah Simmons Smith Snow Sorensen Stewart Sullivan Swenson Taylor Thomas Thompson
 Torres Tran Tupou Turner Vargas Vu Walker Ward Watson Webb Wells White Williams Wilson Wong Wright Young Zhang""".split()
 
-FIXTURE_PEOPLE = {"Dana Whitfield", "Luis Ortega", "Priya Raman", "Maria Feld", "Brooke Sorensen"}
+# People and companies in tests/fixtures and training/test_pack. Kept out so those stay a fair test
+FIXTURE_PEOPLE = {"Dana Whitfield", "Luis Ortega", "Priya Raman", "Maria Feld", "Brooke Sorensen",
+                  "Tyler Gunnell", "Kendra Holt", "Alyssa Moncur", "Brent Nielsen", "Rosa Villalobos",
+                  "Darren Pitcher", "Mike Ostler", "Melissa Tueller", "Dallin Hoopes", "Paul Jeppesen",
+                  "Kaylee Jorgensen", "Sione Fifita", "Nicole Lucus", "Christian Campbell", "Shayli Smith"}
 
 COMPANY_HEAD = """Aspen Grove|Bridger|Canyon View|Cache Valley|Cedar Point|Cottonwood|Copper Creek|Desert Sky|Eagle Crest
 |Elk Ridge|Evergreen|Falcon|Foothill|Granite Peak|Golden Spike|Harvest Moon|Highland|Horizon|Keystone|Lakeside
@@ -39,7 +43,9 @@ COMPANY_HEAD = """Aspen Grove|Bridger|Canyon View|Cache Valley|Cedar Point|Cotto
 COMPANY_TAIL = ["Property Management", "Properties", "Realty", "Rentals", "Rentals LLC", "Residential",
                 "Management Group", "Property Group", "Homes", "Property Services", "Real Estate",
                 "Property Management, Inc.", "PM", "Management Co.", "Apartments", "Housing", "Leasing & Management"]
-FIXTURE_COMPANIES = ("Pinecrest", "Ironwood", "Juniper Ridge", "Bear Lake", "Sage Hollow", "Catalyst")
+FIXTURE_COMPANIES = ("Pinecrest", "Ironwood", "Juniper Ridge", "Bear Lake", "Sage Hollow", "Catalyst",
+                     "Blacksmith Fork", "Cherry Peak", "Little Bear", "Sardine Canyon", "Riverwoods", "Gateway",
+                     "Highline", "Logan Canyon", "Summit Creek")
 
 VENDORS = ["Rust Handyman", "Rust Handyman Services", "Marshall Rust", "Rust Home Repair", "A+ Plumbing & Drain",
            "Valley Wide Heating & Air", "Mr. Fixit Logan", "Quick Fix Maintenance", "Summit Electric",
@@ -201,8 +207,10 @@ class Fake:
             return f"{last}, {first}"
         if style < 0.86:
             return f"{first.upper()} {last.upper()}"
-        if style < 0.94:
+        if style < 0.91:
             return f"{first} & {self.pick(FIRST)} {last}"
+        if style < 0.94:
+            return f"{first} and {self.pick(FIRST)} {last}"
         return f"{first} {last}-{self.pick(LAST)}"
 
     def first_name(self):
@@ -322,3 +330,69 @@ class Fake:
     def priority(self):
         target, shown = self.pick(PRIORITIES)
         return target, self.pick(shown)
+
+
+# The way a tenant writes about the problem in their own email or text: (short subject, what they say).
+# Written with "the" rather than "my" so a property manager can relay them too ("Tenant says ...")
+TENANT_ISSUES = [
+    ("Water under the kitchen sink", "there's water pooling under the kitchen sink and the cabinet floor is getting soft"),
+    ("No hot water", "we haven't had any hot water since yesterday morning"),
+    ("Heater not working", "the heater runs but it's only blowing cold air"),
+    ("Toilet keeps running", "the toilet in the hall bathroom won't stop running"),
+    ("Garage door stuck", "the garage door opener hums but the door won't go up"),
+    ("Dishwasher leaking", "the dishwasher leaks all over the floor every time we run it"),
+    ("Smoke alarm chirping", "the smoke alarm in the hallway keeps chirping even after we changed the battery"),
+    ("Fridge not cooling", "the fridge isn't keeping anything cold, the freezer side still works"),
+    ("Cracked window", "one of the bedroom windows cracked and there's a draft coming through it"),
+    ("Front door lock", "the front door lock is really hard to turn and sometimes won't lock at all"),
+    ("Bathroom fan", "the bathroom fan makes a loud rattle whenever it's on"),
+    ("Outlets not working", "the outlets on the kitchen counter stopped working"),
+    ("Shower drain", "the shower drain backs up and the water takes forever to go down"),
+    ("Ceiling stain", "there's a brown spot on the living room ceiling that keeps getting bigger"),
+    ("Dryer", "the dryer runs but the clothes come out still wet"),
+    ("Mice", "we keep finding mouse droppings in the kitchen drawers"),
+    ("AC not cooling", "the AC is running but it's not cooling, it's 85 degrees in here"),
+    ("Sprinkler", "one of the sprinkler heads in the front yard is broken and sprays the sidewalk"),
+    ("Disposal", "the garbage disposal just hums and won't spin"),
+    ("Oven", "the oven won't heat up but the burners on top work"),
+    ("Washer", "the washer won't drain and there's standing water in it"),
+    ("Sliding door", "the sliding glass door came off its track and won't close"),
+    ("Stair railing", "the railing on the stairs is really loose"),
+    ("Gutter", "the gutter on the back of the house is hanging off"),
+    ("Flickering light", "the light in the master bedroom flickers and buzzes"),
+    ("Water heater leak", "the water heater is leaking and there's water all over the utility room floor"),
+    ("Toilet leak", "the toilet leaks at the base every time it's flushed"),
+    ("Dripping faucet", "the bathtub faucet drips constantly, even turned all the way off"),
+    ("Furnace noise", "the furnace makes a loud bang every time it kicks on"),
+    ("Blinds", "the blinds in the living room are broken and won't close"),
+    ("Doorbell", "the doorbell doesn't ring anymore"),
+    ("Thermostat", "the thermostat screen went blank and the heat won't come on"),
+    ("Clogged sink", "the bathroom sink is clogged and barely drains"),
+    ("Leaky roof", "the roof is leaking into the back bedroom when it rains"),
+    ("Fence", "a section of the backyard fence blew down in the wind"),
+    ("Microwave", "the microwave over the stove stopped heating"),
+]
+TENANT_DETAILS = ["It started last night.", "I put a bowl under it for now.", "I already tried resetting the breaker.",
+                  "It's been getting worse all week.", "I'm home most afternoons.", "We noticed it this morning.",
+                  "It happened right after the storm.", "This is the second time this month.",
+                  "I tried plunging it but it didn't help.", "There's a weird burning smell too."]
+
+LONG_EXTRAS = ["The tenant also mentioned the {room} light switch is loose.", "While you're there, please check the smoke detectors.",
+               "Also, the {room} door sticks and needs to be planed.", "Tenant says there's a musty smell in the {room}.",
+               "Please also look at the caulking around the tub, it's peeling.", "The screen door closer is broken too.",
+               "There's also a small leak under the {room} sink.", "Please replace any burnt out bulbs while you're there."]
+
+
+def first_person(f):
+    """(subject, what the tenant wrote about it)."""
+    subject, text = f.pick(TENANT_ISSUES)
+    extra = [f.pick(TENANT_DETAILS)] if f.chance(0.5) else []
+    return subject, " ".join([text[0].upper() + text[1:] + "."] + extra)
+
+
+def long_issue(f):
+    """A longer description, a few sentences, like a property manager who writes it all out."""
+    cat, desc = f.issue()
+    more = [x.replace("{room}", f.pick(ROOMS)) for x in f.r.sample(LONG_EXTRAS, f.r.randint(1, 3))]
+    more += f.r.sample(DETAILS, f.r.randint(0, 2))
+    return cat, " ".join([desc] + more)

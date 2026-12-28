@@ -36,7 +36,9 @@ def main():
             empty = not any(fields[k] for k in ("customer", "phone", "address", "description"))
             print(f"{name:18} {took:5.1f}s  {'OK, nothing filled in' if empty or not is_wo else 'WRONG, made things up: ' + json.dumps(fields)}")
             continue
-        bad = check(exp, fields)
+        # The website throws the whole answer away when the model says it isn't a work order,
+        # so that counts as every field wrong
+        bad = check(exp, fields) if is_wo else [f"WRONG, said it isn't a work order ({f})" for f in FIELDS]
         total += len(FIELDS)
         wrong += len(bad)
         print(f"{name:18} {took:5.1f}s  {'all fields right' if not bad else ''}")

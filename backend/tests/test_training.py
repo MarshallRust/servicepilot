@@ -113,7 +113,7 @@ def test_finding_values_in_the_text():
     assert find_span("Ironwood Residential", text) == "lronwood Residential"  # OCR's spelling, since that's what's there
     assert find_span("2B", text) == ""
     assert find_span("Pinecrest Rentals", text) == ""
-    assert phone_span("435-555-0101", text) == "(435)  555-0101"
+    assert phone_span("435-555-0101", text) == "(435) 555-0101"      # as printed, with the extra space taken out
     assert phone_span("435-555-0199", text) == ""
 
 
