@@ -118,6 +118,16 @@ bash backend/training/export.sh adapters/round2/adapters.safetensors servicepilo
 
 On the box, `install_model.sh ~/servicepilot-reader-r2.gguf servicepilot-reader-r2`, then `score_pack.py --model servicepilot-reader-r2` and `--model servicepilot-reader`. Switch `SP_MODEL` only if round 2 wins.
 
+### Mixing round 1 and round 2
+
+Round 2 won on the test pack and the made-up set but slipped a little on the real PDFs. `blend.py` mixes the two adapters at a few strengths (none, 25%, 50%, 75% and all of round 2), scores every mix on the real PDFs, the test pack and 200 made-up examples, and names the best one. Nothing is retrained. About 40 minutes, lid open, from the backend folder:
+
+```
+training/.venv/bin/python -m training.blend
+```
+
+It prints the export command for the winner. The table and every miss go to `training/results/mixes.txt`. `--mixes 40 60` tries other strengths, and `--two adapters/round2/0001200_adapters.safetensors` mixes in an earlier save instead.
+
 ## Files
 
 - `fake.py` - made-up people, addresses, companies, phone numbers and repair jobs
@@ -126,6 +136,7 @@ On the box, `install_model.sh ~/servicepilot-reader-r2.gguf servicepilot-reader-
 - `check_format.py` - run by `train.sh`, makes sure the examples match how Ollama asks
 - `lora_config.yaml` - the training settings. `lora_config_r2.yaml` for round 2
 - `train.sh`, `export.sh` - the Mac side
+- `blend.py` - mixes two adapters and finds the best mix
 - `merge_lora.py` - adds the adapter into the original weights (numpy only)
 - `install_model.sh` - the box side
 - `score.py` - the scorecard. `test_pack/` is 10 hand-made PDFs run through the whole reader (`test_pack/GUIDE.md`)
