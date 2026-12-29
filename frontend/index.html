@@ -384,9 +384,17 @@
         <input type="date" id="f-appointment">
       </div>
       <div class="field">
-        <label for="f-appt-time">Time</label>
-        <input type="time" id="f-appt-time" step="900">
-        <div class="field-hint">Leave blank for any time that day</div>
+        <label for="timeField">Time</label>
+        <input type="hidden" id="f-appt-time">
+        <button type="button" class="time-field" id="timeField" data-action="toggle-time-picker" aria-expanded="false" aria-controls="timePicker">Any time</button>
+      </div>
+    </div>
+    <div class="time-picker" id="timePicker" hidden>
+      <div class="tp-hours" id="tpHours"></div>
+      <div class="tp-mins" id="tpMins"></div>
+      <div class="tp-foot">
+        <input type="text" id="tpOther" maxlength="12" placeholder="Other time, like 10:30 pm" autocomplete="off" aria-label="Type another time">
+        <button type="button" class="tp-clear" data-action="time-any">Any time</button>
       </div>
     </div>
 

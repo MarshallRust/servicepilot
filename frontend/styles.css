@@ -425,6 +425,40 @@
   .field input:disabled { color: var(--ink-faint); cursor: not-allowed; }
   .field textarea { resize: vertical; min-height: 66px; font-family: var(--sans); }
   .field-row { display: flex; gap: 12px; }
+
+  /* Appointment time: a button that looks like the other boxes, and hour and minute buttons under it */
+  .time-field {
+    width: 100%; display: flex; align-items: center; justify-content: space-between; text-align: left;
+    font-family: var(--sans); font-size: 13px; color: var(--ink); background: var(--paper);
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; cursor: pointer; transition: border-color 0.15s ease;
+  }
+  .time-field::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid var(--ink-faint); border-bottom: 1.5px solid var(--ink-faint); transform: rotate(45deg) translateY(-2px); }
+  .time-field.open::after { transform: rotate(-135deg) translateY(-1px); }
+  .time-field.empty { color: var(--ink-faint); }
+  .time-field.open, .time-field:focus-visible { outline: none; border-color: var(--amber); }
+  .time-field:disabled { cursor: not-allowed; }
+  .time-picker { margin: -6px 0 16px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper-raised); }
+  .tp-hours { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .tp-mins { display: grid; grid-template-columns: repeat(auto-fit, minmax(56px, 1fr)); gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .tp-chip {
+    font-family: var(--mono); font-size: 12px; font-weight: 600; padding: 8px 0; border-radius: 6px;
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink-soft); cursor: pointer; transition: all 0.12s ease;
+  }
+  .tp-chip:hover:not(:disabled) { border-color: var(--line-strong); color: var(--ink); }
+  .tp-chip.on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+  .tp-chip:disabled { opacity: 0.4; cursor: not-allowed; }
+  .tp-foot { display: flex; gap: 8px; margin-top: 10px; }
+  .tp-foot input {
+    flex: 1; min-width: 0; font-family: var(--sans); font-size: 13px; color: var(--ink); background: var(--paper);
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+  }
+  .tp-foot input:focus { outline: none; border-color: var(--amber); }
+  .tp-foot input.bad { border-color: var(--red); background: var(--red-soft); }
+  .tp-clear {
+    font-family: var(--sans); font-size: 12px; font-weight: 600; color: var(--slate); background: var(--slate-soft);
+    border: none; padding: 0 12px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+  }
+  .tp-clear:hover { background: #DCE6EC; }
   .field-row .field { flex: 1; }
 
   .status-row { display: flex; gap: 6px; flex-wrap: wrap; }
