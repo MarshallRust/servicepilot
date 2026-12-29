@@ -164,25 +164,33 @@
       <div class="topbar">
         <h1>Calendar</h1>
         <div class="cal-nav">
-          <button class="cal-nav-btn" data-action="cal-prev" aria-label="Previous month">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-          </button>
-          <span class="cal-month-label" id="calMonthLabel"></span>
-          <button class="cal-nav-btn" data-action="cal-next" aria-label="Next month">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-          </button>
+          <div class="cal-views" role="group" aria-label="Calendar view">
+            <button class="cal-view-btn" data-action="cal-view" data-view="day">Day</button>
+            <button class="cal-view-btn" data-action="cal-view" data-view="week">Week</button>
+            <button class="cal-view-btn" data-action="cal-view" data-view="month">Month</button>
+          </div>
+          <div class="cal-step">
+            <button class="cal-nav-btn" id="calPrevBtn" data-action="cal-prev" aria-label="Previous month">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+            <span class="cal-month-label" id="calMonthLabel"></span>
+            <button class="cal-nav-btn" id="calNextBtn" data-action="cal-next" aria-label="Next month">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            </button>
+          </div>
           <button class="select-btn" data-action="cal-today">Today</button>
         </div>
       </div>
 
       <div class="cal-scroll">
-        <div class="cal-weekday-row">
+        <div class="cal-weekday-row" id="calWeekdayRow">
           <div class="cal-weekday">Sun</div><div class="cal-weekday">Mon</div><div class="cal-weekday">Tue</div>
           <div class="cal-weekday">Wed</div><div class="cal-weekday">Thu</div><div class="cal-weekday">Fri</div>
           <div class="cal-weekday">Sat</div>
         </div>
         <div class="cal-grid" id="calGrid"></div>
         <div class="cal-agenda" id="calAgenda"></div>
+        <div class="cal-timegrid" id="calTimeGrid" hidden></div>
       </div>
     </div>
 
@@ -372,13 +380,19 @@
 
     <div class="field-row">
       <div class="field">
-        <label for="f-created">Creation date</label>
-        <input type="text" id="f-created" disabled>
-      </div>
-      <div class="field">
-        <label for="f-appointment">Appointment scheduled</label>
+        <label for="f-appointment">Appointment date</label>
         <input type="date" id="f-appointment">
       </div>
+      <div class="field">
+        <label for="f-appt-time">Time</label>
+        <input type="time" id="f-appt-time" step="900">
+        <div class="field-hint">Leave blank for any time that day</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="f-created">Creation date</label>
+      <input type="text" id="f-created" disabled>
     </div>
     <div class="field-hint">Optional. Add a date and this ticket is marked Scheduled and will show up on the calendar.</div>
 

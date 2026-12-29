@@ -122,6 +122,7 @@ class WorkOrder(Base):
     priority: Mapped[str] = mapped_column(String(10), default="normal")
     status: Mapped[str] = mapped_column(String(12), default="new")
     appointment_date: Mapped[str] = mapped_column(String(10), default="")    # YYYY-MM-DD or ""
+    appointment_time: Mapped[str] = mapped_column(String(5), default="")     # HH:MM on a 24 hour clock, or "" for any time that day
     source: Mapped[str] = mapped_column(String(20), default="manual")         # manual, catalyst, keywords, model, import
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

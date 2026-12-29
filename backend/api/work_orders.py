@@ -28,6 +28,7 @@ Status = Literal["new", "scheduled", "progress", "done"]
 Priority = Literal["low", "normal", "high", "urgent"]
 Source = Literal["manual", "catalyst", "keywords", "model", "import"]
 DATE = r"^(\d{4}-\d{2}-\d{2})?$"
+TIME = r"^(([01]\d|2[0-3]):[0-5]\d)?$"          # 24 hour HH:MM, or blank for no set time
 
 
 class WorkOrderIn(Body):
@@ -40,6 +41,7 @@ class WorkOrderIn(Body):
     priority: Priority = "normal"
     status: Status = "new"
     appointmentDate: str = Field("", pattern=DATE)
+    appointmentTime: str = Field("", pattern=TIME)
     source: Source = "manual"
     assigneeIds: list[int] = Field(default_factory=list, max_length=50)
     readId: str | None = Field(None, max_length=64, pattern=r"^[A-Za-z0-9_-]*$")   # the PDF read it came from
@@ -55,6 +57,7 @@ class WorkOrderPatch(Body):
     priority: Priority | None = None
     status: Status | None = None
     appointmentDate: str | None = Field(None, pattern=DATE)
+    appointmentTime: str | None = Field(None, pattern=TIME)
     assigneeIds: list[int] | None = Field(None, max_length=50)
 
 
@@ -74,7 +77,8 @@ TEXT_FIELDS = {"num": "num", "company": "company", "customer": "customer", "phon
 def wo_dict(w, seen_ids):
     return {"id": w.id, "num": w.num, "company": w.company, "customer": w.customer, "phone": w.phone,
             "address": w.address, "description": w.description, "priority": w.priority, "status": w.status,
-            "appointmentDate": w.appointment_date, "source": w.source, "created": ms(w.created_at),
+            "appointmentDate": w.appointment_date, "appointmentTime": w.appointment_time,
+            "source": w.source, "created": ms(w.created_at),
             "assignees": sorted(a.user_id for a in w.assignees), "seen": w.id in seen_ids}
 
 
@@ -128,7 +132,9 @@ def create_work_order(body: WorkOrderIn, me: User = Depends(service_desk), db: S
     w = WorkOrder(org_id=me.org_id, num=clean(body.num) or _next_num(db, me.org_id), company=clean(body.company),
                   customer=customer, phone=clean(body.phone), address=clean(body.address),
                   description=clean(body.description), priority=body.priority, status=body.status,
-                  appointment_date=body.appointmentDate, source=body.source, created_by=me.id)
+                  appointment_date=body.appointmentDate,
+                  appointment_time=body.appointmentTime if body.appointmentDate else "",   # no day, no time
+                  source=body.source, created_by=me.id)
     db.add(w)
     db.flush()
     _set_assignees(db, w, body.assigneeIds, me)
@@ -162,6 +168,10 @@ def update_work_order(wo_id: int, body: WorkOrderPatch, me: User = Depends(curre
         w.status = body.status
     if body.appointmentDate is not None:
         w.appointment_date = body.appointmentDate
+    if body.appointmentTime is not None:
+        w.appointment_time = body.appointmentTime
+    if not w.appointment_date:
+        w.appointment_time = ""                  # a time with no day doesn't mean anything
     if body.assigneeIds is not None:
         _set_assignees(db, w, body.assigneeIds, me)
     if me.role == "service_desk" and sent & (set(TEXT_FIELDS) | {"priority"}):

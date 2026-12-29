@@ -60,7 +60,13 @@ Service desk only. `toggleSelectMode()`, `toggleSelect(id)`, `toggleSelectAll()`
 
 ### Calendar
 
-Same as before. Jobs you're on get an amber edge.
+Day, week and month views (the buttons at the top), and it remembers which one you used last in that browser. Every view is built around one day, so switching views stays on the same day, and Today jumps back.
+
+- Month: the grid, with that day's jobs listed underneath in time order. Tap a day to pick it, or its number to open it in day view
+- Week and day: hours down the side (7 AM to 7 PM, wider if a job's earlier or later) and each job sitting at its time. Jobs with no time go in the "Any time" row at the top. Jobs at the same time sit side by side. A red line shows the time right now. On a phone the week scrolls sideways
+- The service desk can tap an empty spot to make a new work order booked for that day and half hour
+
+Appointments have a time now (`appointmentTime`, `HH:MM` on a 24 hour clock, or blank for any time that day). Every job is drawn an hour long since work orders don't have an end time. Jobs you're on get an amber edge.
 
 ### Invoices
 

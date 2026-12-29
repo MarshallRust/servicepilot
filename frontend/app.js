@@ -26,8 +26,11 @@
   let selectMode = false;
   let selectedIds = new Set();
   let currentPage = 'orders';
-  let calendarMonth = startOfMonth(new Date());
-  let selectedDay = dateKey(new Date());
+  let selectedDay = dateKey(new Date());     // the calendar's day, in every view
+  let calView = (() => {                     // day, week or month, remembered in this browser
+    try { const v = localStorage.getItem('servicepilot_calendar_view'); return ['day', 'week', 'month'].includes(v) ? v : 'month'; }
+    catch (e) { return 'month'; }
+  })();
   let invoiceItemCounter = 0;
   let lastGeneratedInvoice = null;
   let linkedWorkOrder = null;
@@ -43,7 +46,6 @@
   function pad2(n) { return String(n).padStart(2, '0'); }
   function dateKey(d) { return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
   function todayKey() { return dateKey(new Date()); }
-  function startOfMonth(d) { return new Date(d.getFullYear(), d.getMonth(), 1); }
 
   // ---------- Talking to the server ----------
 
@@ -273,6 +275,15 @@
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   }
 
+  // "14:30" -> "2:30 PM", or "2:30p" short. On-the-hour short ones drop the :00 ("9a")
+  function formatTime(t, short) {
+    if (!t) return '';
+    const [h, m] = t.split(':').map(Number);
+    const h12 = h % 12 || 12;
+    if (short) return h12 + (m ? ':' + pad2(m) : '') + (h < 12 ? 'a' : 'p');
+    return `${h12}:${pad2(m)} ${h < 12 ? 'AM' : 'PM'}`;
+  }
+
   function formatCreated(ts) {
     const d = new Date(ts);
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -347,7 +358,8 @@
     return workOrders.filter(w => matchesFilter(w, activeFilter)).sort((a, b) => {
       const order = { urgent: 0, high: 1, normal: 2, low: 3 };
       if (order[a.priority] !== order[b.priority]) return order[a.priority] - order[b.priority];
-      const ad = a.appointmentDate || '9999', bd = b.appointmentDate || '9999';
+      const ad = (a.appointmentDate || '9999') + (a.appointmentTime || '99:99');
+      const bd = (b.appointmentDate || '9999') + (b.appointmentTime || '99:99');
       return ad.localeCompare(bd);
     });
   }
@@ -382,7 +394,7 @@
     list.innerHTML = orders.map(w => {
       const hasAppt = !!w.appointmentDate;
       const dateHtml = hasAppt
-        ? `<div class="ticket-date scheduled" title="Appointment: ${formatDate(w.appointmentDate)}">${ICON_CAL}${formatDate(w.appointmentDate)}</div>`
+        ? `<div class="ticket-date scheduled" title="Appointment: ${formatDate(w.appointmentDate)}${w.appointmentTime ? ' at ' + formatTime(w.appointmentTime) : ''}">${ICON_CAL}${formatDate(w.appointmentDate)}${w.appointmentTime ? ' · ' + formatTime(w.appointmentTime, true) : ''}</div>`
         : `<div class="ticket-date" title="Created ${formatCreated(w.created)}">${formatDate(w.created ? dateKey(new Date(w.created)) : '')}</div>`;
 
       const isSelected = selectedIds.has(w.id);
@@ -441,18 +453,43 @@
   }
 
   // ---------- Calendar ----------
-  function calPrevMonth() {
-    calendarMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() - 1, 1);
+  // Three views: month (the grid plus that day's list underneath), week and day (hours down
+  // the side, each job sitting at its time). selectedDay is the day every view is built around,
+  // so switching views stays on the same day. Jobs with no time go in the "Any time" row.
+  // Every job is drawn an hour long, since work orders don't have an end time.
+
+  const CAL_VIEWS = ['day', 'week', 'month'];
+  const CAL_VIEW_KEY = 'servicepilot_calendar_view';
+  const HOUR_PX = 48;                    // how tall an hour is in week and day view
+  const DAY_START = 7, DAY_END = 19;      // 7 AM to 7 PM shows, wider if a job's outside that
+  const SLOT_MIN = 30;                   // clicking an empty spot books it on the half hour
+
+  function parseKey(key) { return new Date(key + 'T00:00:00'); }
+  function addDays(key, n) { const d = parseKey(key); d.setDate(d.getDate() + n); return dateKey(d); }
+  function addMonths(key, n) {
+    const d = parseKey(key);
+    const target = new Date(d.getFullYear(), d.getMonth() + n, 1);
+    const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+    target.setDate(Math.min(d.getDate(), lastDay));          // Jan 31 back a month is Dec 31, forward is Feb 28
+    return dateKey(target);
+  }
+  function weekStart(key) { const d = parseKey(key); d.setDate(d.getDate() - d.getDay()); return dateKey(d); }
+  function minutesOf(t) { const [h, m] = t.split(':').map(Number); return h * 60 + m; }
+  function hhmm(minutes) { return pad2(Math.floor(minutes / 60)) + ':' + pad2(minutes % 60); }
+
+  function calSetView(view) {
+    if (!CAL_VIEWS.includes(view)) return;
+    calView = view;
+    try { localStorage.setItem(CAL_VIEW_KEY, view); } catch (e) { /* remembering it is just nice to have */ }
     renderCalendar();
   }
 
-  function calNextMonth() {
-    calendarMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 1);
+  function calStep(dir) {
+    selectedDay = calView === 'month' ? addMonths(selectedDay, dir) : addDays(selectedDay, dir * (calView === 'week' ? 7 : 1));
     renderCalendar();
   }
 
   function calGoToday() {
-    calendarMonth = startOfMonth(new Date());
     selectedDay = todayKey();
     renderCalendar();
   }
@@ -466,72 +503,94 @@
     return map;
   }
 
-  function sortByPriority(list) {
+  // Jobs with a time first, earliest first. Then the any-time ones, most urgent first
+  function sortByTime(list) {
     const order = { urgent: 0, high: 1, normal: 2, low: 3 };
-    return [...list].sort((a, b) => order[a.priority] - order[b.priority]);
+    return [...list].sort((a, b) => {
+      const ta = a.appointmentTime || '99:99', tb = b.appointmentTime || '99:99';
+      return ta !== tb ? ta.localeCompare(tb) : order[a.priority] - order[b.priority];
+    });
+  }
+
+  function calLabel() {
+    const d = parseKey(selectedDay);
+    if (calView === 'month') return d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    if (calView === 'day') return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+    const start = parseKey(weekStart(selectedDay)), end = parseKey(addDays(weekStart(selectedDay), 6));
+    const sameMonth = start.getMonth() === end.getMonth();
+    return start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' – ' +
+      end.toLocaleDateString('en-US', sameMonth ? { day: 'numeric' } : { month: 'short', day: 'numeric' }) + ', ' + end.getFullYear();
+  }
+
+  function calChip(w) {
+    const time = w.appointmentTime ? formatTime(w.appointmentTime, true) : '';
+    return `<div class="cal-chip status-${safeStatus(w.status)} ${assignedToMe(w) ? 'mine' : ''}" data-id="${w.id}" title="${escapeHtml((time ? time + ' ' : '') + (w.customer || ''))}">${time ? `<span class="cal-chip-time">${time}</span>` : ''}${escapeHtml(w.customer || 'Untitled')}</div>`;
   }
 
   function renderCalendar() {
-    const year = calendarMonth.getFullYear();
-    const month = calendarMonth.getMonth();
-    document.getElementById('calMonthLabel').textContent =
-      calendarMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    const month = calView === 'month';
+    document.querySelectorAll('.cal-view-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.view === calView);
+      b.setAttribute('aria-pressed', b.dataset.view === calView ? 'true' : 'false');
+    });
+    document.getElementById('calMonthLabel').textContent = calLabel();
+    document.getElementById('calPrevBtn').setAttribute('aria-label', 'Previous ' + calView);
+    document.getElementById('calNextBtn').setAttribute('aria-label', 'Next ' + calView);
+    ['calWeekdayRow', 'calGrid', 'calAgenda'].forEach(id => { document.getElementById(id).hidden = !month; });
+    document.getElementById('calTimeGrid').hidden = month;
+    if (month) {
+      renderMonth();
+      renderAgenda();
+    } else {
+      const start = weekStart(selectedDay);
+      renderTimeGrid(calView === 'week' ? [0, 1, 2, 3, 4, 5, 6].map(i => addDays(start, i)) : [selectedDay]);
+    }
+  }
 
+  function renderMonth() {
+    const sel = parseKey(selectedDay);
+    const year = sel.getFullYear(), month = sel.getMonth();
     const map = ordersByDate();
-    const firstOfMonth = new Date(year, month, 1);
-    const startOffset = firstOfMonth.getDay();
+    const startOffset = new Date(year, month, 1).getDay();
     const daysInThisMonth = new Date(year, month + 1, 0).getDate();
     const daysInPrevMonth = new Date(year, month, 0).getDate();
 
     const cells = [];
     for (let i = 0; i < startOffset; i++) {
-      const dayNum = daysInPrevMonth - startOffset + 1 + i;
-      cells.push({ date: new Date(year, month - 1, dayNum), outside: true });
+      cells.push({ date: new Date(year, month - 1, daysInPrevMonth - startOffset + 1 + i), outside: true });
     }
-    for (let d = 1; d <= daysInThisMonth; d++) {
-      cells.push({ date: new Date(year, month, d), outside: false });
-    }
+    for (let d = 1; d <= daysInThisMonth; d++) cells.push({ date: new Date(year, month, d), outside: false });
     while (cells.length < 42) {
-      const last = cells[cells.length - 1].date;
-      const next = new Date(last);
+      const next = new Date(cells[cells.length - 1].date);
       next.setDate(next.getDate() + 1);
       cells.push({ date: next, outside: true });
     }
 
     const today = todayKey();
-    const grid = document.getElementById('calGrid');
     const maxShow = 2;
-
-    grid.innerHTML = cells.map(c => {
+    document.getElementById('calGrid').innerHTML = cells.map(c => {
       const key = dateKey(c.date);
-      const dayOrders = sortByPriority(map[key] || []);
-      const shown = dayOrders.slice(0, maxShow);
-      const extra = dayOrders.length - shown.length;
+      const dayOrders = sortByTime(map[key] || []);
+      const extra = dayOrders.length - maxShow;
       const classes = ['cal-cell'];
       if (c.outside) classes.push('outside');
       if (key === today) classes.push('today');
       if (key === selectedDay) classes.push('selected');
       return `
         <div class="${classes.join(' ')}" data-date="${key}">
-          <div class="cal-daynum">${c.date.getDate()}</div>
-          ${shown.map(w => `<div class="cal-chip status-${safeStatus(w.status)} ${assignedToMe(w) ? 'mine' : ''}" data-id="${w.id}" title="${escapeHtml(w.customer || '')}">${escapeHtml(w.customer || 'Untitled')}</div>`).join('')}
+          <div class="cal-daynum" data-goto-day="${key}" title="Open this day">${c.date.getDate()}</div>
+          ${dayOrders.slice(0, maxShow).map(calChip).join('')}
           ${extra > 0 ? `<div class="cal-more">+${extra} more</div>` : ''}
         </div>
       `;
     }).join('');
-
-    renderAgenda();
   }
 
   function renderAgenda() {
-    const map = ordersByDate();
-    const list = sortByPriority(map[selectedDay] || []);
-    const d = new Date(selectedDay + 'T00:00:00');
-    const label = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+    const list = sortByTime(ordersByDate()[selectedDay] || []);
+    const label = parseKey(selectedDay).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
     const isToday = selectedDay === todayKey();
-    const agenda = document.getElementById('calAgenda');
-
-    agenda.innerHTML = `
+    document.getElementById('calAgenda').innerHTML = `
       <div class="cal-agenda-header">
         <div class="cal-agenda-title">${label}${isToday ? '<span class="cal-agenda-today-tag">TODAY</span>' : ''}</div>
         ${isDesk() ? '<button class="cal-agenda-add">+ Add for this day</button>' : ''}
@@ -544,22 +603,131 @@
             <div class="priority-flag ${safePriority(w.priority)}"></div>
             ${ticketMain(w)}
             <div class="ticket-meta">${assigneeStack(w)}<span class="badge status-${safeStatus(w.status)}">${statusLabel(safeStatus(w.status))}</span></div>
+            <div class="ticket-date ${w.appointmentTime ? 'scheduled' : ''}">${w.appointmentTime ? formatTime(w.appointmentTime) : 'Any time'}</div>
           </div>
         `).join('')}
       </div>`}
     `;
   }
 
+  // Lays out one day's timed jobs. Jobs that overlap share the width side by side
+  function layoutDay(list) {
+    const order = { urgent: 0, high: 1, normal: 2, low: 3 };
+    const evs = list.map(w => ({ w, s: minutesOf(w.appointmentTime), e: minutesOf(w.appointmentTime) + 60 }))
+      .sort((a, b) => a.s - b.s || order[a.w.priority] - order[b.w.priority]);
+    const out = [];
+    let group = [], groupEnd = -1;
+    const finish = () => {
+      const lanes = [];               // when each lane frees up
+      group.forEach(ev => {
+        let lane = lanes.findIndex(end => end <= ev.s);
+        if (lane === -1) { lane = lanes.length; lanes.push(ev.e); } else lanes[lane] = ev.e;
+        ev.lane = lane;
+      });
+      group.forEach(ev => { ev.lanes = lanes.length; out.push(ev); });
+      group = [];
+      groupEnd = -1;
+    };
+    evs.forEach(ev => {
+      if (group.length && ev.s >= groupEnd) finish();
+      group.push(ev);
+      groupEnd = Math.max(groupEnd, ev.e);
+    });
+    if (group.length) finish();
+    return out;
+  }
+
+  function renderTimeGrid(days) {
+    const map = ordersByDate();
+    const timed = days.flatMap(k => (map[k] || []).filter(w => w.appointmentTime));
+    const mins = timed.map(w => minutesOf(w.appointmentTime));
+    const start = Math.min(DAY_START, ...mins.map(m => Math.floor(m / 60)));
+    const end = Math.min(24, Math.max(DAY_END, ...mins.map(m => Math.ceil((m + 60) / 60))));
+    const today = todayKey();
+    const week = days.length > 1;
+    const hours = [];
+    for (let h = start; h < end; h++) hours.push(h);
+
+    const head = days.map(k => {
+      const d = parseKey(k);
+      return `<div class="tg-dayhead ${k === today ? 'today' : ''}" ${week ? `data-goto-day="${k}" title="Open this day"` : ''}>
+        <span class="tg-dow">${d.toLocaleDateString('en-US', { weekday: 'short' })}</span><span class="tg-dnum">${d.getDate()}</span></div>`;
+    }).join('');
+
+    const anyTime = days.map(k => `<div class="tg-anytime-cell" data-date="${k}">${sortByTime((map[k] || []).filter(w => !w.appointmentTime)).map(calChip).join('')}</div>`).join('');
+
+    const cols = days.map(k => {
+      const evs = layoutDay((map[k] || []).filter(w => w.appointmentTime)).map(ev => {
+        const w = ev.w;
+        return `<div class="tg-event status-${safeStatus(w.status)} ${assignedToMe(w) ? 'mine' : ''}" data-id="${w.id}"
+            data-top="${(ev.s - start * 60) / 60 * HOUR_PX}" data-lane="${ev.lane}" data-lanes="${ev.lanes}"
+            title="${escapeHtml(formatTime(w.appointmentTime) + ' ' + (w.customer || ''))}">
+          <div class="tg-ev-time">${formatTime(w.appointmentTime, true)}</div>
+          <div class="tg-ev-name">${escapeHtml(w.customer || 'Untitled')}</div>
+          ${week ? '' : `<div class="tg-ev-detail">${escapeHtml([w.address, w.description].filter(Boolean).join(' · '))}</div>`}
+        </div>`;
+      }).join('');
+      let now = '';
+      if (k === today) {
+        const n = new Date(), m = n.getHours() * 60 + n.getMinutes();
+        if (m >= start * 60 && m < end * 60) now = `<div class="tg-now" data-top="${(m - start * 60) / 60 * HOUR_PX}"></div>`;
+      }
+      return `<div class="tg-col ${k === today ? 'today' : ''}" data-date="${k}">${evs}${now}</div>`;
+    }).join('');
+
+    const box = document.getElementById('calTimeGrid');
+    box.innerHTML = `
+      <div class="tg ${week ? 'tg-week' : 'tg-day'}" data-start="${start}">
+        <div class="tg-row tg-head"><div class="tg-gutter"></div>${head}</div>
+        <div class="tg-row tg-anytime"><div class="tg-gutter tg-anytime-label">Any<br>time</div>${anyTime}</div>
+        <div class="tg-row tg-body">
+          <div class="tg-gutter tg-hours">${hours.map(h => `<div class="tg-hour-label">${formatTime(pad2(h) + ':00', true)}</div>`).join('')}</div>
+          ${cols}
+        </div>
+      </div>`;
+
+    // Positions get set here rather than in an inline style attribute, because the page's security policy
+    // doesn't allow inline styles (security.py)
+    const tg = box.querySelector('.tg');
+    tg.style.setProperty('--cols', days.length);
+    tg.style.setProperty('--hour', HOUR_PX + 'px');
+    tg.style.setProperty('--hours', end - start);
+    box.querySelectorAll('.tg-event').forEach(el => {
+      const lanes = Number(el.dataset.lanes), lane = Number(el.dataset.lane);
+      el.style.top = el.dataset.top + 'px';
+      el.style.height = (HOUR_PX - 3) + 'px';
+      el.style.left = `calc(${lane * 100 / lanes}% + 2px)`;
+      el.style.width = `calc(${100 / lanes}% - 4px)`;
+    });
+    box.querySelectorAll('.tg-now').forEach(el => { el.style.top = el.dataset.top + 'px'; });
+  }
+
   document.getElementById('calendarPage').addEventListener('click', e => {
-    const chip = e.target.closest('.cal-chip');
-    if (chip) { openPanel(Number(chip.dataset.id)); return; }
+    const goto = e.target.closest('[data-goto-day]');
+    if (goto) { selectedDay = goto.dataset.gotoDay; calSetView('day'); return; }
+    const job = e.target.closest('.cal-chip, .tg-event');
+    if (job) { openPanel(Number(job.dataset.id)); return; }
     const addBtn = e.target.closest('.cal-agenda-add');
     if (addBtn) { if (isDesk()) openPanel(null, selectedDay); return; }
     const ticket = e.target.closest('.ticket');
     if (ticket) { openPanel(Number(ticket.dataset.id)); return; }
     const cell = e.target.closest('.cal-cell');
     if (cell) { selectedDay = cell.dataset.date; renderCalendar(); return; }
+    // An empty spot in week or day view: the service desk books a job right there
+    const col = e.target.closest('.tg-col');
+    if (col && isDesk()) {
+      const start = Number(col.closest('.tg').dataset.start);
+      const y = e.clientY - col.getBoundingClientRect().top;
+      const minutes = Math.min(23 * 60 + 30, start * 60 + Math.floor(y / HOUR_PX * 60 / SLOT_MIN) * SLOT_MIN);
+      openPanel(null, col.dataset.date, hhmm(minutes));
+      return;
+    }
+    const anyTime = e.target.closest('.tg-anytime-cell');
+    if (anyTime && isDesk()) openPanel(null, anyTime.dataset.date);
   });
+
+  // Keeps the red "now" line in the right place while the page sits open
+  setInterval(() => { if (me && currentPage === 'calendar' && calView !== 'month') renderCalendar(); }, 60 * 1000);
 
   // ---------- Select mode and bulk actions (service desk only) ----------
 
@@ -778,9 +946,9 @@
     renderAssigneePicker();
   }
 
-  const EDIT_FIELDS = ['f-customer', 'f-company', 'f-num', 'f-phone', 'f-priority', 'f-address', 'f-description', 'f-appointment'];
+  const EDIT_FIELDS = ['f-customer', 'f-company', 'f-num', 'f-phone', 'f-priority', 'f-address', 'f-description', 'f-appointment', 'f-appt-time'];
 
-  function openPanel(id, prefillAppointment) {
+  function openPanel(id, prefillAppointment, prefillTime) {
     if (!id && !isDesk()) return;
     const w = id ? woById(id) : null;
     if (id && !w) return;
@@ -804,6 +972,7 @@
       document.getElementById('f-priority').value = safePriority(w.priority);
       document.getElementById('f-created').value = formatCreated(w.created);
       document.getElementById('f-appointment').value = w.appointmentDate || '';
+      document.getElementById('f-appt-time').value = w.appointmentTime || '';
       renderStatusRow(w.status);
       document.getElementById('uploadNote').hidden = true;
 
@@ -819,6 +988,7 @@
       document.getElementById('f-priority').value = 'normal';
       document.getElementById('f-created').value = formatCreated(Date.now());
       document.getElementById('f-appointment').value = prefillAppointment || '';
+      document.getElementById('f-appt-time').value = prefillTime || '';
       renderStatusRow('new');
       resetUpload();
       if (pdfJob) setUploadBox('loading', 'Reading ' + pdfJob.name, 'Checking on it');
@@ -859,6 +1029,7 @@
   async function saveTicket() {
     const desk = isDesk();
     const appointmentDate = document.getElementById('f-appointment').value;
+    const appointmentTime = appointmentDate ? document.getElementById('f-appt-time').value : '';
     let status = getSelectedStatus();
     if (desk && appointmentDate && status === 'new') status = 'scheduled';
     const btn = document.getElementById('saveBtn');
@@ -893,6 +1064,7 @@
       priority: document.getElementById('f-priority').value,
       status,
       appointmentDate,
+      appointmentTime,
       // Deactivated people can't be on a job anymore, so they drop off when it's saved
       assigneeIds: [...panelAssignees].filter(id => (memberById(id) || {}).active),
     };
@@ -1716,9 +1888,10 @@
     'set-filter': el => setFilter(el.dataset.filter),
     'select-status': el => selectStatus(el.dataset.status),
     'toggle-assignee': el => toggleAssignee(Number(el.dataset.id)),
-    'cal-prev': calPrevMonth,
-    'cal-next': calNextMonth,
+    'cal-prev': () => calStep(-1),
+    'cal-next': () => calStep(1),
     'cal-today': calGoToday,
+    'cal-view': el => calSetView(el.dataset.view),
     'new-invoice': () => openInvoicePanel(),
     'close-panel': closePanel,
     'close-invoice': closeInvoicePanel,
