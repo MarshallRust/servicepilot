@@ -390,11 +390,17 @@
       </div>
     </div>
     <div class="time-picker" id="timePicker" hidden>
-      <div class="tp-hours" id="tpHours"></div>
-      <div class="tp-mins" id="tpMins"></div>
+      <div class="tp-wheels">
+        <div class="tp-band"></div>
+        <div class="tp-wheel" id="tpHour" tabindex="0" aria-label="Hour"></div>
+        <div class="tp-wheel" id="tpMinute" tabindex="0" aria-label="Minutes"></div>
+        <div class="tp-wheel" id="tpAmPm" tabindex="0" aria-label="AM or PM"></div>
+      </div>
       <div class="tp-foot">
-        <input type="text" id="tpOther" maxlength="12" placeholder="Other time, like 10:30 pm" autocomplete="off" aria-label="Type another time">
         <button type="button" class="tp-clear" data-action="time-any">Any time</button>
+        <span class="tp-spacer"></span>
+        <button type="button" class="tp-btn" data-action="time-cancel">Cancel</button>
+        <button type="button" class="tp-btn tp-ok" data-action="time-ok">OK</button>
       </div>
     </div>
 

@@ -1103,16 +1103,19 @@
   }
 
   // ---------- Appointment time picker ----------
-  // Hour buttons and minute buttons instead of the browser's own time box, which looks
-  // different on every device. The time itself lives in the hidden #f-appt-time as HH:MM
-  // (24 hour), which is what the server takes. Blank means any time that day.
+  // Three wheels you scroll or tap: hour, minutes (15 minute steps) and AM or PM, with the
+  // middle row picked, then OK. Instead of the browser's own time box, which looks different
+  // on every device. The time itself lives in the hidden #f-appt-time as HH:MM (24 hour),
+  // which is what the server takes. Blank means any time that day.
 
-  const TP_HOURS = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];   // 6 AM to 9 PM
-  const TP_MINS = [0, 15, 30, 45];
+  const TP_ROW = 40;                       // px per row. Matches .tp-item in styles.css
+  const TP_WHEELS = {
+    tpHour: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'],
+    tpMinute: ['00', '15', '30', '45'],
+    tpAmPm: ['AM', 'PM'],
+  };
 
   function apptTime() { return document.getElementById('f-appt-time').value; }
-
-  function hourLabel(h) { return `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`; }
 
   function setApptTime(t) {
     document.getElementById('f-appt-time').value = t || '';
@@ -1127,21 +1130,36 @@
     btn.classList.toggle('empty', !t || !hasDate);
     btn.disabled = !hasDate || !isDesk();
     if (btn.disabled) closeTimePicker();
-    const [h, m] = t ? t.split(':').map(Number) : [null, null];
-    // A time from before that isn't on the buttons (like 10:48 PM) gets a button of its own
-    const hours = h === null || TP_HOURS.includes(h) ? TP_HOURS : [...TP_HOURS, h].sort((a, b) => a - b);
-    const mins = m === null || TP_MINS.includes(m) ? TP_MINS : [...TP_MINS, m].sort((a, b) => a - b);
-    document.getElementById('tpHours').innerHTML = hours.map(x =>
-      `<button type="button" class="tp-chip ${x === h ? 'on' : ''}" data-action="time-hour" data-hour="${x}">${hourLabel(x)}</button>`).join('');
-    document.getElementById('tpMins').innerHTML = mins.map(x =>
-      `<button type="button" class="tp-chip ${x === m ? 'on' : ''}" data-action="time-min" data-min="${x}" ${h === null ? 'disabled' : ''}>:${pad2(x)}</button>`).join('');
+  }
+
+  function wheelIndex(id) {
+    const el = document.getElementById(id);
+    return Math.max(0, Math.min(TP_WHEELS[id].length - 1, Math.round(el.scrollTop / TP_ROW)));
+  }
+
+  function markWheel(id) {
+    const i = wheelIndex(id);
+    document.getElementById(id).querySelectorAll('.tp-item').forEach((el, j) => el.classList.toggle('on', j === i));
+  }
+
+  function spinTo(id, i, smooth) {
+    const el = document.getElementById(id);
+    el.scrollTo({ top: i * TP_ROW, behavior: smooth ? 'smooth' : 'auto' });
+    if (!smooth) markWheel(id);
   }
 
   function toggleTimePicker() {
     const picker = document.getElementById('timePicker');
     if (!picker.hidden) { closeTimePicker(); return; }
-    renderTimeField();
-    picker.hidden = false;
+    // Starts on the time already set, rounded to the nearest 15 minutes, or 9:00 AM
+    let total = 9 * 60;
+    const t = apptTime();
+    if (t) total = Math.round(minutesOf(t) / 15) * 15 % (24 * 60);
+    const h = Math.floor(total / 60), m = total % 60;
+    picker.hidden = false;           // has to be showing before the wheels can be scrolled
+    spinTo('tpHour', (h % 12 || 12) - 1);
+    spinTo('tpMinute', m / 15);
+    spinTo('tpAmPm', h < 12 ? 0 : 1);
     document.getElementById('timeField').classList.add('open');
     document.getElementById('timeField').setAttribute('aria-expanded', 'true');
   }
@@ -1150,22 +1168,12 @@
     document.getElementById('timePicker').hidden = true;
     document.getElementById('timeField').classList.remove('open');
     document.getElementById('timeField').setAttribute('aria-expanded', 'false');
-    const other = document.getElementById('tpOther');
-    other.value = '';
-    other.classList.remove('bad');
   }
 
-  // Picking an hour keeps the minutes you had (or :00) and leaves it open to pick minutes.
-  // Picking minutes finishes it
-  function pickHour(h) {
-    const t = apptTime();
-    setApptTime(pad2(h) + ':' + (t ? t.split(':')[1] : '00'));
-  }
-
-  function pickMinute(m) {
-    const t = apptTime();
-    if (!t) return;
-    setApptTime(t.split(':')[0] + ':' + pad2(m));
+  function timeOk() {
+    const hour12 = wheelIndex('tpHour') + 1;
+    const pm = wheelIndex('tpAmPm') === 1;
+    setApptTime(pad2((hour12 % 12) + (pm ? 12 : 0)) + ':' + TP_WHEELS.tpMinute[wheelIndex('tpMinute')]);
     closeTimePicker();
   }
 
@@ -1174,42 +1182,36 @@
     closeTimePicker();
   }
 
-  // "10:30 pm", "1030p", "22:30" or just "7" -> HH:MM. With no AM or PM, 1 to 5 is taken as
-  // the afternoon and 6 to 11 as the morning, since that's when jobs happen
-  function parseTime(text) {
-    const m = String(text).trim().toLowerCase().match(/^(\d{1,2})(?::?(\d{2}))?\s*([ap])?\.?\s*m?\.?$/);
-    if (!m) return null;
-    let h = Number(m[1]);
-    const min = Number(m[2] || 0);
-    if (min > 59) return null;
-    if (m[3]) {
-      if (h < 1 || h > 12) return null;
-      h = (h % 12) + (m[3] === 'p' ? 12 : 0);
-    } else if (h > 23) {
-      return null;
-    } else if (h >= 1 && h <= 5) {
-      h += 12;
-    }
-    return pad2(h) + ':' + pad2(min);
-  }
-
-  function applyOtherTime() {
-    const el = document.getElementById('tpOther');
-    if (!el.value.trim()) return;
-    const t = parseTime(el.value);
-    el.classList.toggle('bad', !t);
-    if (t) { setApptTime(t); closeTimePicker(); }
-  }
-
-  document.getElementById('tpOther').addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); applyOtherTime(); }
+  Object.keys(TP_WHEELS).forEach(id => {
+    const el = document.getElementById(id);
+    el.innerHTML = TP_WHEELS[id].map((v, i) => `<div class="tp-item" data-i="${i}">${v}</div>`).join('');
+    let frame = 0;
+    el.addEventListener('scroll', () => {           // the middle one lights up as it goes by
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => markWheel(id));
+    });
+    el.addEventListener('click', e => {             // tapping a row spins it to the middle
+      const item = e.target.closest('.tp-item');
+      if (item) spinTo(id, Number(item.dataset.i), true);
+    });
+    el.addEventListener('keydown', e => {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const i = wheelIndex(id) + (e.key === 'ArrowUp' ? -1 : 1);
+        spinTo(id, Math.max(0, Math.min(TP_WHEELS[id].length - 1, i)), true);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        timeOk();
+      } else if (e.key === 'Escape') {
+        closeTimePicker();
+      }
+    });
   });
-  document.getElementById('tpOther').addEventListener('change', applyOtherTime);
+
   document.getElementById('f-appointment').addEventListener('input', renderTimeField);
   document.getElementById('f-appointment').addEventListener('change', renderTimeField);
 
-  // Clicking anywhere else closes it. composedPath, because picking an hour redraws the
-  // buttons before this runs, and the one that was clicked isn't on the page anymore
+  // Clicking anywhere else closes it without changing anything, same as Cancel
   document.addEventListener('click', e => {
     if (document.getElementById('timePicker').hidden) return;
     if (e.composedPath().some(n => n.id === 'timePicker' || n.id === 'timeField')) return;
@@ -2016,8 +2018,8 @@
     'delete-ticket': deleteTicket,
     'save-ticket': saveTicket,
     'toggle-time-picker': toggleTimePicker,
-    'time-hour': el => pickHour(Number(el.dataset.hour)),
-    'time-min': el => pickMinute(Number(el.dataset.min)),
+    'time-ok': timeOk,
+    'time-cancel': closeTimePicker,
     'time-any': anyTime,
     'member-invite': el => memberInvite(Number(el.dataset.id)),
     'member-toggle': el => memberToggle(Number(el.dataset.id)),
