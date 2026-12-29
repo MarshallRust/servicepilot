@@ -18,6 +18,8 @@ It scores two sets of work orders the model never trained on:
            PDFs you point --prepare-real at. Make it once on a machine that has Tesseract:
                .venv/bin/python -m training.score --prepare-real pdfs/
            Real Catalyst PDFs get their answers from the Catalyst reader, which is exact.
+           --real data/real/real_test.jsonl scores on real uploads from the box instead, the
+           held-out ones people saved work orders from (backend/tools/export_reads.py)
 
 Each run is saved to training/results/<name>.json so --compare can line runs up.
 """
@@ -269,7 +271,9 @@ def main():
                     "(or 'base' for the untrained model)")
     ap.add_argument("--limit", type=int, help="only the first N made-up examples (quicker)")
     ap.add_argument("--data", default="data", help="which made-up test set, as a folder in training/ "
-                    "(default data, the first round's). Real PDFs always come from data/meta/real.jsonl")
+                    "(default data, the first round's)")
+    ap.add_argument("--real", help="which real PDFs, as a file in training/ (default data/meta/real.jsonl). "
+                    "data/real/real_test.jsonl is real uploads from the box (backend/tools/export_reads.py)")
     ap.add_argument("--compare", nargs="+", metavar="NAME", help="line up saved runs")
     ap.add_argument("--prepare-real", nargs="?", const="", metavar="PDF_DIR", help="build real.jsonl (see above)")
     a = ap.parse_args()
@@ -287,7 +291,10 @@ def main():
         ask = ollama_asker(name)
     if a.data.strip("/") != "data":
         name += "_" + Path(a.data).name          # so it doesn't overwrite a run on the first round's set
-    made_up, real = load(HERE / a.data / "meta" / "test.jsonl", a.limit), load(META / "real.jsonl", None)
+    if a.real:
+        name += "_" + Path(a.real).stem
+    made_up = load(HERE / a.data / "meta" / "test.jsonl", a.limit)
+    real = load(HERE / a.real if a.real else META / "real.jsonl", None)
     if not made_up and not real:
         raise SystemExit(f"Nothing to score in {META}. Make the data first (README.md, step 1)")
     print(f"Scoring {name}")

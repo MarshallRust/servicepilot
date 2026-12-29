@@ -36,7 +36,9 @@ def test_old_database_gets_marked_not_rebuilt():
     """A database the old create_all made (before migrations) gets marked as up to date,
     instead of the first migration trying to make tables that are already there."""
     eng = create_engine(f"sqlite:///{tempfile.mkdtemp()}/old.db")
-    db.Base.metadata.create_all(eng)
+    # Only the tables the old create_all knew about. Later ones come from their own migrations
+    later = {"pdf_reads"}
+    db.Base.metadata.create_all(eng, tables=[t for n, t in db.Base.metadata.tables.items() if n not in later])
     db.migrate(eng)
     assert "alembic_version" in inspect(eng).get_table_names()
     db.migrate(eng)            # running it again is harmless

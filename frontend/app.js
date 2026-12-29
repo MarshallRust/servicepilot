@@ -778,7 +778,7 @@
     renderAssigneePicker();
   }
 
-  const EDIT_FIELDS = ['f-customer', 'f-company', 'f-phone', 'f-priority', 'f-address', 'f-description', 'f-appointment'];
+  const EDIT_FIELDS = ['f-customer', 'f-company', 'f-num', 'f-phone', 'f-priority', 'f-address', 'f-description', 'f-appointment'];
 
   function openPanel(id, prefillAppointment) {
     if (!id && !isDesk()) return;
@@ -797,6 +797,7 @@
       document.getElementById('panelTitle').textContent = desk ? 'Edit Work Order' : 'Work Order';
       document.getElementById('f-customer').value = w.customer || '';
       document.getElementById('f-company').value = w.company || '';
+      document.getElementById('f-num').value = w.num || '';
       document.getElementById('f-phone').value = w.phone || '';
       document.getElementById('f-address').value = w.address || '';
       document.getElementById('f-description').value = w.description || '';
@@ -814,7 +815,7 @@
     } else {
       document.getElementById('panelLabel').textContent = nextTicketNum();
       document.getElementById('panelTitle').textContent = 'Create Work Order';
-      ['f-customer', 'f-company', 'f-phone', 'f-address', 'f-description'].forEach(f => { document.getElementById(f).value = ''; });
+      ['f-customer', 'f-company', 'f-num', 'f-phone', 'f-address', 'f-description'].forEach(f => { document.getElementById(f).value = ''; });
       document.getElementById('f-priority').value = 'normal';
       document.getElementById('f-created').value = formatCreated(Date.now());
       document.getElementById('f-appointment').value = prefillAppointment || '';
@@ -884,6 +885,8 @@
     const data = {
       customer,
       company: val('f-company'),
+      // Blank on a new one gets the next WO number. Blank on an existing one keeps its number
+      num: val('f-num'),
       phone: val('f-phone'),
       address: val('f-address'),
       description: document.getElementById('f-description').value.trim(),
@@ -901,8 +904,9 @@
         } else {
           workOrders.unshift(await api('POST', '/api/work-orders', {
             ...data,
-            num: uploaded && uploaded.num ? uploaded.num : '',
             source: uploaded ? uploaded.method : 'manual',
+            // Which PDF read it came from, so the reader learns from whatever got fixed (backend/reads.py)
+            readId: uploaded && uploaded.readId ? uploaded.readId : undefined,
           }));
         }
         closePanel();
@@ -928,7 +932,7 @@
   // Sends the PDF to the server (backend/parsers/), which reads it and sends back
   // a work order to fill the form with. Nothing gets saved until you hit Save.
 
-  let uploaded = null;   // { num, method } from the last PDF, so Save keeps the company's own number
+  let uploaded = null;   // { num, method, readId } from the last PDF. readId goes back with Save
 
   function resetUpload() {
     uploaded = null;
@@ -1034,6 +1038,8 @@
       }
     } else if (uploadFormOpen()) {
       setUploadBox('error', "Couldn't read " + name, s.error || 'Something went wrong');
+      // Filled in by hand from this PDF, it's still the right answer for it
+      if (s.readId) uploaded = { num: '', method: 'manual', readId: s.readId };
     } else {
       toast(`Couldn't read ${name}: ${s.error || 'something went wrong'}`, 'error');
     }
@@ -1041,10 +1047,11 @@
 
   function applyUploadResult(body, name) {
     const w = body.workOrder;
-    uploaded = { num: w.num, method: body.method };
+    uploaded = { num: w.num, method: body.method, readId: body.readId || null };
     document.getElementById('panelLabel').textContent = w.num || nextTicketNum();
     document.getElementById('f-customer').value = w.customer || '';
     document.getElementById('f-company').value = w.company || '';
+    document.getElementById('f-num').value = w.num || '';
     document.getElementById('f-phone').value = w.phone || '';
     document.getElementById('f-address').value = w.address || '';
     document.getElementById('f-description').value = w.description || '';

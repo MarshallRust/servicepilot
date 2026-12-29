@@ -12,6 +12,10 @@ where it is in line the whole time.
 Jobs only live in memory. If the server restarts, the ones in progress are gone and the
 browser says to upload it again. Finished results get thrown away 10 minutes after they're
 done, since they have tenant info in them.
+
+Every read also gets saved through reads.py (the page text and what the reader filled in),
+and the browser gets a readId to send back when the work order is saved. That's how fixes
+people make become test and training examples for the reader.
 """
 import logging
 import os
@@ -21,7 +25,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from parsers import ModelUnavailable, parse_work_order, progress
+import reads
+from parsers import ModelUnavailable, NotAWorkOrder, parse_work_order, progress, trace
 
 log = logging.getLogger("servicepilot.jobs")
 
@@ -60,7 +65,7 @@ def submit(data, filename, user_id, org_id):
             f.write(data)
         job = {"id": secrets.token_urlsafe(16), "user_id": user_id, "org_id": org_id, "name": filename,
                "status": "waiting", "created": time.time(), "started": None, "finished": None,
-               "result": None, "error": None, "code": None}
+               "result": None, "error": None, "code": None, "read_id": None}
         _jobs[job["id"]] = job
     _pool.submit(_run, job["id"], path)
     return job["id"]
@@ -72,27 +77,44 @@ def _set(jid, **changes):
             _jobs[jid].update(changes)
 
 
+def _keep(jid, outcome, result=None):
+    """Saves the read (reads.py) and gives back its readId."""
+    with _lock:
+        job = dict(_jobs.get(jid) or {})
+    if not job:
+        return None
+    return reads.record(job["org_id"], job["user_id"], job["name"], outcome, result, trace.finish())
+
+
 def _run(jid, path):
     started = time.time()
     _set(jid, status="reading", started=started)
     progress.set_callback(lambda stage: _set(jid, status=stage))
+    trace.start()
     try:
         result = parse_work_order(path)
+        read_id = _keep(jid, "read", result)
+        if read_id:
+            result = {**result, "readId": read_id}
         _set(jid, status="done", result=result, finished=time.time())
         log.info("pdf job: %s (%s) in %.1fs, %d warnings", result["method"], result["source"],
                  time.time() - started, len(result["warnings"]))
     except ModelUnavailable as e:
         log.warning("pdf needed the model but it's unavailable: %s", e)
         # The details (Ollama's address, the raw error) stay in the server log, not the browser
-        _set(jid, status="failed", code=503, finished=time.time(),
+        _set(jid, status="failed", code=503, finished=time.time(), read_id=_keep(jid, "model_unavailable"),
              error="This one needs the AI reader, and it isn't available on the server right now. Fill it in by hand for now")
     except ValueError as e:
-        # NotAWorkOrder, or a PDF that's broken
-        _set(jid, status="failed", code=422, error=str(e), finished=time.time())
+        # NotAWorkOrder, or a PDF that's broken. If someone makes a work order from it anyway,
+        # the reader was wrong and that's worth learning from too
+        outcome = "not_a_work_order" if isinstance(e, NotAWorkOrder) else "failed"
+        _set(jid, status="failed", code=422, error=str(e), finished=time.time(), read_id=_keep(jid, outcome))
     except Exception:
         log.exception("pdf reader crashed")
-        _set(jid, status="failed", code=422, error="Couldn't read that PDF. Fill this one in by hand", finished=time.time())
+        _set(jid, status="failed", code=422, error="Couldn't read that PDF. Fill this one in by hand", finished=time.time(),
+             read_id=_keep(jid, "failed"))
     finally:
+        trace.finish()
         progress.set_callback(None)
         try:
             os.unlink(path)          # the PDF has tenant info in it, so it doesn't stay on disk
@@ -116,4 +138,6 @@ def get(jid, user_id):
             out["result"] = job["result"]
         if job["status"] == "failed":
             out["error"], out["code"] = job["error"], job["code"]
+            if job["read_id"]:
+                out["readId"] = job["read_id"]
         return out

@@ -6,6 +6,8 @@ Work orders. Like Jira issues in a project:
   - A contractor can only change the status of a job they're assigned to (start it, finish it).
     Everything else about the job is read only for them
   - The unseen dot is per person. Opening a job marks it seen for you, not for everyone
+  - A work order filled in from a PDF comes with the readId of that read. Saving it records
+    what the person kept and fixed, so the PDF reader can learn from it (reads.py)
 """
 import re
 from typing import Literal
@@ -15,6 +17,7 @@ from pydantic import Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+import reads
 from db import PRIORITIES, Assignment, Seen, User, WorkOrder, get_db, now
 from security import current_user, log, service_desk
 from .common import Body, clean, ms
@@ -39,6 +42,7 @@ class WorkOrderIn(Body):
     appointmentDate: str = Field("", pattern=DATE)
     source: Source = "manual"
     assigneeIds: list[int] = Field(default_factory=list, max_length=50)
+    readId: str | None = Field(None, max_length=64, pattern=r"^[A-Za-z0-9_-]*$")   # the PDF read it came from
 
 
 class WorkOrderPatch(Body):
@@ -129,6 +133,8 @@ def create_work_order(body: WorkOrderIn, me: User = Depends(service_desk), db: S
     db.flush()
     _set_assignees(db, w, body.assigneeIds, me)
     db.add(Seen(work_order_id=w.id, user_id=me.id))
+    if body.readId:
+        reads.confirm(db, me, body.readId, w, typed_num=clean(body.num))
     db.commit()
     log.info("work order created org=%s wo=%s by=%s", me.org_id, w.id, me.id)
     return wo_dict(w, {w.id})
@@ -145,6 +151,8 @@ def update_work_order(wo_id: int, body: WorkOrderPatch, me: User = Depends(curre
             raise HTTPException(403, "Contractors can only change the status of jobs they're assigned to")
     for field, attr in TEXT_FIELDS.items():
         if field in sent and getattr(body, field) is not None:
+            if field == "num" and not clean(body.num):
+                continue                     # a work order always has a number. Blank keeps the old one
             setattr(w, attr, clean(getattr(body, field)))
     if not w.customer:
         raise HTTPException(422, "Customer name is required")
@@ -156,6 +164,8 @@ def update_work_order(wo_id: int, body: WorkOrderPatch, me: User = Depends(curre
         w.appointment_date = body.appointmentDate
     if body.assigneeIds is not None:
         _set_assignees(db, w, body.assigneeIds, me)
+    if me.role == "service_desk" and sent & (set(TEXT_FIELDS) | {"priority"}):
+        reads.after_edit(db, w)
     w.updated_at = now()
     db.commit()
     return wo_dict(w, _seen_ids(db, me))

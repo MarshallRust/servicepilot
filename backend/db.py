@@ -26,6 +26,8 @@ Tables:
     work_order_assignees   which contractors are on which job (any number per job)
     work_order_seen    who has opened what, so the unseen dot is per person
     invoices           invoices, with the line items kept as JSON
+    pdf_reads          each PDF the reader read, and the right answer once someone saves the
+                       work order it filled in. Real test and training examples (reads.py)
 """
 import logging
 import os
@@ -153,6 +155,32 @@ class Invoice(Base):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class PdfRead(Base):
+    """One PDF the reader read, and what it filled in. Once someone saves the work order,
+    final_fields holds what they saved, which is the right answer. See reads.py."""
+    __tablename__ = "pdf_reads"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    org_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    token: Mapped[str] = mapped_column(String(32), unique=True)      # what the browser gets, not the id
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    filename: Mapped[str] = mapped_column(String(120), default="")
+    outcome: Mapped[str] = mapped_column(String(20))       # read, not_a_work_order, model_unavailable, failed
+    method: Mapped[str] = mapped_column(String(20), default="")      # catalyst, keywords, model, or "" if it failed
+    source: Mapped[str] = mapped_column(String(10), default="")      # text or ocr
+    model: Mapped[str] = mapped_column(String(60), default="")       # which AI model, when it was used
+    page_text: Mapped[str | None] = mapped_column(Text)   # the page as the model sees it. None for Catalyst's
+    read_fields: Mapped[str] = mapped_column(Text, default="{}")     # JSON: what the reader filled in
+    model_answer: Mapped[str | None] = mapped_column(Text)           # JSON: the model's own answer, before the checks
+    split: Mapped[str] = mapped_column(String(5))          # test (about 1 in 5, never trained on) or train
+    work_order_id: Mapped[int | None] = mapped_column(ForeignKey("work_orders.id", ondelete="CASCADE"), index=True)
+    final_fields: Mapped[str | None] = mapped_column(Text)           # JSON: the work order as it was saved
+    changed: Mapped[str] = mapped_column(String(120), default="")    # fields the person fixed, comma separated
+    confirmed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime)     # last change after it was first saved
 
 
 def make_engine(url=DATABASE_URL):

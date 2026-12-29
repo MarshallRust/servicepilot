@@ -11,6 +11,7 @@ The model only runs when the keyword reader can't find an address, a description
 a name or phone, or finds two different answers for one of them.
 """
 from .. import page as pages
+from .. import trace
 from . import keywords, model
 from .model import ModelUnavailable
 
@@ -55,6 +56,8 @@ def _read_page(page):
 def read(path):
     """Reads any work order PDF. Gives back the same shape as parsers.parse_work_order."""
     page = pages.load(path)
+    # The page exactly as the model sees it, so a corrected work order can be trained on later
+    trace.note(page_text=pages.layout_text(page), source=page["source"])
     fields, method, warnings = _read_page(page)
     if not any(fields.get(k) for k in ("customer", "phone", "address", "description")):
         raise NotAWorkOrder("Couldn't find any work order info in that PDF")

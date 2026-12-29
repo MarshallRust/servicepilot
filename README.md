@@ -70,7 +70,9 @@ Same as before. Jobs you're on get an amber edge.
 
 ### PDF upload
 
-Works for any company's PDF now, not just Catalyst's. `uploadPdf(file)` sends it to the server, which reads it in the background and answers right away with a job id. `pollJob` checks on it every 1.5 seconds and the upload box says what's happening ("Reading...", "Waiting behind 1 other PDF for the AI reader"). You can close the panel and keep working. When it's done you get a "Finished reading X.pdf" pop-up with an Open it button. Then it fills in the form (Company too) and shows the yellow "Double check" note, which says which reader did it: the Catalyst one, the keyword one, or the AI model. Nothing gets saved until you hit Save.
+Works for any company's PDF now, not just Catalyst's. `uploadPdf(file)` sends it to the server, which reads it in the background and answers right away with a job id. `pollJob` checks on it every 1.5 seconds and the upload box says what's happening ("Reading...", "Waiting behind 1 other PDF for the AI reader"). You can close the panel and keep working. When it's done you get a "Finished reading X.pdf" pop-up with an Open it button. Then it fills in the form (Company and Work order # too) and shows the yellow "Double check" note, which says which reader did it: the Catalyst one, the keyword one, or the AI model. Nothing gets saved until you hit Save.
+
+Whatever you fix before saving teaches the reader. The upload comes back with a `readId`, and Save sends it along with the work order, so the server knows what the reader filled in and what you kept (`backend/reads.py`). If a PDF couldn't be read and you type it in by hand, that counts too. The Work order # box is there so a wrong number can be fixed: blank on a new work order gets the next WO number, and blank on an existing one keeps its number.
 
 ### Team page (service desk only)
 
@@ -89,11 +91,13 @@ They're still in the browser's localStorage, which is separate for every address
 ## Back end (`backend/`)
 
 - `server.py` - puts it all together (FastAPI). The API, the PDF upload endpoints, error handling, and it serves `frontend/`
+- `reads.py` - keeps every PDF read (the page text and what the reader filled in) and, once the work order's saved, what the person kept and fixed. Those become real test and training examples for the reader
 - `jobs.py` - reads uploaded PDFs in the background, two at a time. Each person can have 5 waiting, 20 total. The AI model only takes one PDF at a time (it's the slow part and the box's CPU can only really run it once), so the others wait their turn and the browser says so
 - `db.py` - the database tables. Postgres when `SP_DATABASE_URL` is set, which is how it runs for real. Without it, a SQLite file in `backend/data/` for tests and quick tries. Every query goes through SQLAlchemy, which is what keeps out SQL injection
 - `migrations/` - Alembic. The server brings the database up to date on its own when it starts
 - `envfile.py` - reads `backend/.env` on the Mac so the database URL doesn't need typing every time
 - `tools/sqlite_to_postgres.py` - copies an old SQLite database into Postgres, once
+- `tools/export_reads.py` - the reader's scorecard on real uploads, and the files for testing and training the next model (below)
 - `security.py` - passwords, sessions, the CSRF check, rate limits, and the security headers
 - `api/auth.py` - sign up (makes an organization), sign in and out, invites, change password
 - `api/members.py` - the Team page
@@ -116,6 +120,21 @@ Model settings (environment variables, all optional):
 - `SP_MODEL` - default `qwen3.5:0.8b`, which fits on the 8 GB box and takes about 3.5 seconds a PDF there. `servicepilot-reader` is our own trained version of it, see `backend/training/README.md`
 - `SP_OLLAMA_URL` - default `http://127.0.0.1:11434`
 - `SP_MODEL_TIMEOUT` - seconds, default 240
+
+### Learning from fixes
+
+Every PDF upload gets saved in `pdf_reads` with the page text, what the reader filled in, and which reader it was. When someone saves the work order, what they saved is the right answer, along with which fields they had to fix. A fix made later by the service desk updates it too. About 1 in 5 is marked as a test example and never trained on, so a new model always gets checked against real work orders it hasn't seen. The same PDF uploaded twice always lands on the same side.
+
+The page text has tenant info in it, the same as the work order, so it stays in the database on the box, goes away when the work order is deleted, and reads nobody saved a work order from get deleted after two weeks. The PDF itself is never kept.
+
+To see how each reader's doing on real uploads and get the examples out, on the box:
+
+```
+cd ~/servicepilot/backend
+sudo sh -c 'set -a; . /etc/servicepilot.env; set +a; .venv/bin/python -m tools.export_reads'
+```
+
+It prints how often the Catalyst reader, the keyword reader and the AI model got each field right (nobody had to fix it), and writes `real_test.jsonl` and `real_train.jsonl` to `~/servicepilot-reads/`, readable only by you. Copy them to the Mac with `scp 'marshallrust@marshallrust:servicepilot-reads/*' backend/training/data/real/` (git ignores that folder), then `training.score --real data/real/real_test.jsonl` scores any model on them. Catalyst's PDFs are in the scorecard but not the files, since the model never reads those.
 
 ### Security
 
@@ -159,6 +178,7 @@ The tests:
 - `tests/test_migrations.py` - a fresh database and an old pre-Alembic one both end up the same
 - `tests/test_training.py` - the model training tools: the weight merge math, the made-up data, the scorecard
 - `tests/test_general.py` - the keyword reader on every fake work order, and the model fallback against a fake Ollama
+- `tests/test_reads.py` - keeping reads: what gets saved, linking it to the work order, who can use a readId, fixes, deleting, and the export
 - `tests/test_catalyst.py` - checks the OCR against the text version of the same Catalyst work order. Real work orders have tenant info so `backend/pdfs/` is gitignored, which means this one only runs on my machine
 - `tests/make_fixtures.py` - makes the fake work orders in `tests/fixtures/`. Everything in them is made up, so they're committed
 

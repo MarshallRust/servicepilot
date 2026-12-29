@@ -21,7 +21,7 @@ import threading
 import urllib.error
 import urllib.request
 
-from .. import progress
+from .. import progress, trace
 from .keywords import PHONE, address, match_label
 
 MODEL = os.environ.get("SP_MODEL", "qwen3.5:0.8b")
@@ -131,6 +131,7 @@ def extract(text, source):
     """Asks the model and checks its answer against the text.
     Gives back (fields, is_work_order, warnings). fields has the same keys as the keyword reader's."""
     raw = ask(text, source)
+    trace.note(model_answer=raw, model=MODEL)       # its own answer, before the checks below
     plain, digits = _norm(text), {re.sub(r"\D", "", m) for m in PHONE.findall(text)}
     warnings = []
 
